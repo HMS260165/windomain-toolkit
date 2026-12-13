@@ -566,11 +566,12 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
-## Neu in v5.0.3: Remotedesktop, Überwachter Ordnerzugriff, Netzwerkplan im Bericht
+## Neu in v5.0.3: Remotedesktop, Überwachter Ordnerzugriff, Netzwerkplan im Bericht, Schalter Auto-Erreichbarkeit
 
 - **Fernzugriff › RDP** startet `mstsc.exe` jetzt mit einer eigenen Verbindungsdatei je Rechner unter `%LOCALAPPDATA%\DomainUpdate\Rdp\` statt mit `Default.rdp` in „Dokumente“. Damit meldet der Überwachte Ordnerzugriff (Defender) keine Blockierung mehr. Anpassungen wie Auflösung oder Laufwerke speichert mstsc in dieser Datei.
 - **Sicherheitsvorlagen Defender:** neu **DEF37** (Liste zulässiger Apps für den Überwachten Ordnerzugriff einschalten) und **DEF38** (`C:\Windows\System32\mstsc.exe` zulassen). Beide gehören zur Ebene *Streng*, zusammen mit DEF36, und lassen sich in der Vorschlagsliste auch einzeln anhaken. Doku: [Überwachten Ordnerzugriff anpassen](https://learn.microsoft.com/en-us/defender-endpoint/customize-controlled-folders).
 - **Dokumentation Netzwerk & Domäne:** Der grafische Netzwerkplan steht jetzt direkt nach der Übersicht auf einer eigenen Seite und nicht mehr am Ende hinter Benutzern, Gruppen und Zertifikaten. Er zeigt die Gruppen Server, Arbeitsplätze, Drucker, Netzwerk, WLAN, NAS und Sonstige. Fehlt ein Netzwerkscan oder schlägt der Plan fehl, steht das im Bericht, statt dass der Abschnitt stillschweigend fehlt.
+- **Schalter „Auto-Erreichbarkeit“ I/O in der Fußzeile:** schaltet die Prüfung der Erreichbarkeit alle 5 Minuten ein oder aus. Er ist mit dem Menüpunkt *Computer › Erreichbarkeit alle 5 Minuten prüfen* verbunden, beide zeigen immer denselben Zustand.
 - **Tipp:** Vor dem Blockiermodus den Überwachten Ordnerzugriff erst im Überwachungsmodus (Wert 2) laufen lassen und in der Ereignisanzeige (Ereignis 1124) sehen, welche Programme betroffen wären. Diese Programme gezielt zulassen.
 
 ## Neu in v5.0.2: SBOM nach Prüfbericht verbessert

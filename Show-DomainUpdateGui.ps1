@@ -741,6 +741,32 @@ namespace DUGui34 {
       <DockPanel>
         <TextBlock Name="TxtProgress" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="6,0,0,0" Width="60"/>
         <ProgressBar Name="Progress" DockPanel.Dock="Right" Width="180" Height="14"/>
+        <ToggleButton Name="TglAutoPing" DockPanel.Dock="Right" Margin="0,0,14,0" Cursor="Hand" Focusable="False"
+                      ToolTip="Erreichbarkeit alle 5 Minuten automatisch prüfen (I = an, O = aus) - wie Computer › Erreichbarkeit alle 5 Minuten prüfen">
+          <ToggleButton.Template>
+            <ControlTemplate TargetType="ToggleButton">
+              <StackPanel Orientation="Horizontal" Background="Transparent">
+                <TextBlock Text="Auto-Erreichbarkeit" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="#444"/>
+                <Border Name="Track" Width="44" Height="20" CornerRadius="10" Background="#BDBDBD">
+                  <Grid>
+                    <TextBlock Name="Lbl" Text="O" Foreground="White" FontWeight="Bold" FontSize="11" VerticalAlignment="Center" HorizontalAlignment="Right" Margin="0,0,8,0"/>
+                    <Ellipse Name="Knob" Width="16" Height="16" Fill="White" HorizontalAlignment="Left" Margin="2,0,0,0"/>
+                  </Grid>
+                </Border>
+              </StackPanel>
+              <ControlTemplate.Triggers>
+                <Trigger Property="IsChecked" Value="True">
+                  <Setter TargetName="Track" Property="Background" Value="#43A047"/>
+                  <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+                  <Setter TargetName="Knob" Property="Margin" Value="0,0,2,0"/>
+                  <Setter TargetName="Lbl" Property="Text" Value="I"/>
+                  <Setter TargetName="Lbl" Property="HorizontalAlignment" Value="Left"/>
+                  <Setter TargetName="Lbl" Property="Margin" Value="9,0,0,0"/>
+                </Trigger>
+              </ControlTemplate.Triggers>
+            </ControlTemplate>
+          </ToggleButton.Template>
+        </ToggleButton>
         <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" Margin="0,0,12,0">
           <Border Background="#ECEFF1" CornerRadius="3" Padding="6,1" Margin="0,0,4,0"><TextBlock Name="CntTotal" Text="Gesamt 0"/></Border>
           <Border Background="#BBDEFB" CornerRadius="3" Padding="6,1" Margin="0,0,4,0"><TextBlock Name="CntRun" Text="Läuft 0"/></Border>
@@ -1248,8 +1274,11 @@ $ui.BtnPing.Add_Click({ Invoke-ReachCheck })
 $pingTimer = New-Object System.Windows.Threading.DispatcherTimer
 $pingTimer.Interval = [TimeSpan]::FromMinutes(5)
 $pingTimer.Add_Tick({ if (-not $state.PS) { Invoke-ReachCheck } })
-$ui.ChkAutoPing.Add_Checked({ $pingTimer.Start(); Add-Log 'Automatische Prüfung alle 5 Minuten ist an.'; Invoke-ReachCheck })
-$ui.ChkAutoPing.Add_Unchecked({ $pingTimer.Stop(); Add-Log 'Automatische Prüfung aus.' })
+$ui.ChkAutoPing.Add_Checked({ $ui.TglAutoPing.IsChecked = $true; $pingTimer.Start(); Add-Log 'Automatische Prüfung alle 5 Minuten ist an.'; Invoke-ReachCheck })
+$ui.ChkAutoPing.Add_Unchecked({ $ui.TglAutoPing.IsChecked = $false; $pingTimer.Stop(); Add-Log 'Automatische Prüfung aus.' })
+# Schalter in der Fußzeile: steuert denselben Menüpunkt (beide bleiben synchron)
+$ui.TglAutoPing.IsChecked = [bool]$ui.ChkAutoPing.IsChecked
+$ui.TglAutoPing.Add_Click({ $ui.ChkAutoPing.IsChecked = [bool]$this.IsChecked })
 
 $ui.BtnAll.Add_Click({ foreach ($c in $clients) { $c.Selected = $true } })
 $ui.BtnNone.Add_Click({ foreach ($c in $clients) { $c.Selected = $false } })
