@@ -566,6 +566,12 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.0.2: SBOM nach Prüfbericht verbessert
+
+- **Eindeutige Kennung je Komponente:** Jede Datei des Pakets hat jetzt eine PURL (`pkg:github/hms260165/windomain-toolkit@v5.0.2#Pfad`), die Plattform eine CPE (Windows 11 24H2, Windows Server 2025, Windows PowerShell 5.1, .NET Framework 4.8.1). So ist ein Schwachstellenabgleich möglich.
+- **Plattform statt Einzelfunktionen:** Windows Update Agent, WinRM, Aufgabenplanung, BITS, LAPS, winget (App Installer) und RSAT sind Bestandteile von Windows. Sie stehen deshalb nicht mehr als einzelne Komponenten mit ungenauer Version in der SBOM, sondern unter dem jeweiligen Betriebssystem, mit genauer Version, Lizenzangabe und `scope: excluded` (nicht im Lieferumfang).
+- **Optionale Fremdwerkzeuge** wie Chocolatey und Dell Command | Update liefert das Toolkit nicht mit; sie werden nur genutzt, wenn sie bereits installiert sind, und stehen deshalb nicht in der SBOM.
+
 ## Neu in v5.0.1: Besserer Update-Status, Abbrechen, SBOM
 
 - **Live-Status je Rechner und Paket:** Die Tabelle zeigt „sucht Updates …“, „lädt herunter 45 % (1530/3400 MB)“, „installiert … (12 min)“ und das Ergebnis. Im Log steht jede Minute ein Lebenszeichen mit aktiven Installern (z. B. TiWorker, msiexec, winget) und der Zeit seit der letzten Änderung.

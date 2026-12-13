@@ -26,7 +26,8 @@ function Props([string]$File, [string]$Exe, [string]$Arc, [string]$Str) {
       [ordered]@{ name = 'bsi:component:archive'; value = $Arc }, [ordered]@{ name = 'bsi:component:structured'; value = $Str })
 }
 
-$appRef = "pkg:github/HMS260165/windomain-toolkit@$Version"
+$purlBase = "pkg:github/hms260165/windomain-toolkit@v$Version"
+$appRef = $purlBase
 $zipName = "WinDomain-Toolkit-v$Version.zip"
 $app = [ordered]@{
     type = 'application'; 'bom-ref' = $appRef; supplier = $vendor; manufacturer = $vendor; authors = @([ordered]@{ name = [string]$man.Author; email = [string]$pd.Contact })
@@ -55,30 +56,27 @@ foreach ($f in ($files | Sort-Object FullName)) {
     $exe = if ($ext -in '.ps1', '.psm1', '.cmd', '.bat') { 'executable' } else { 'non-executable' }
     $str = if ($ext -in '.psd1', '.json', '.xml') { 'structured' } else { 'unstructured' }
     $ref = "file:$rel"; $fileRefs += $ref
-    $fileComps += [ordered]@{ type = 'file'; 'bom-ref' = $ref; manufacturer = $vendor; name = $rel; version = $Version; licenses = $mit
+    $sub = (($rel -split '/') | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/'
+    $fileComps += [ordered]@{ type = 'file'; 'bom-ref' = $ref; manufacturer = $vendor; name = $rel; version = $Version; licenses = $mit; purl = "$purlBase#$sub"
         hashes = @([ordered]@{ alg = 'SHA-512'; content = (Get-Sha $f.FullName SHA512) }); properties = @(Props $f.Name $exe 'no archive' $str) }
 }
 
 # --- externe Abhängigkeiten (nicht im Paket enthalten) -----------------------------
 $ms = [ordered]@{ name = 'Microsoft Corporation'; url = @('https://www.microsoft.com') }
+# Nur die benötigte Plattform (wird nicht mitgeliefert, Bestandteil von Windows). Optionale Fremdwerkzeuge
+# (winget-Quellen, Chocolatey, Dell Command | Update) sind nicht Teil des Lieferumfangs und stehen in der README.
+$msLic = @([ordered]@{ license = [ordered]@{ name = 'Microsoft Software License Terms (proprietary)'; acknowledgement = 'concluded' } })
+$osNote = 'Enthält die genutzten Bestandteile Windows Update Agent API, WinRM/PowerShell Remoting, Aufgabenplanung, BITS, Windows LAPS, App Installer (winget) und optional RSAT bzw. Windows Server-Sicherung.'
 $dep = @(
-    @{ r = 'ext:windows-powershell'; t = 'platform'; n = 'Windows PowerShell'; v = '5.1'; s = 'required'; m = $ms; d = 'Laufzeitumgebung (Windows 11 / Windows Server 2025)' },
-    @{ r = 'ext:dotnet-framework-wpf'; t = 'framework'; n = '.NET Framework (WPF, PresentationFramework)'; v = '4.8'; s = 'required'; m = $ms; d = 'Grafische Oberfläche' },
-    @{ r = 'ext:windows-update-agent'; t = 'library'; n = 'Windows Update Agent API (COM Microsoft.Update.Session)'; v = 'Windows 11 / Server 2025'; s = 'required'; m = $ms; d = 'Suche, Download, Installation von Windows-Updates' },
-    @{ r = 'ext:winrm'; t = 'platform'; n = 'Windows Remote Management (WinRM / PowerShell Remoting)'; v = 'Windows 11 / Server 2025'; s = 'required'; m = $ms; d = 'Ausführung auf Zielrechnern' },
-    @{ r = 'ext:task-scheduler'; t = 'library'; n = 'Windows Task Scheduler (ScheduledTasks)'; v = 'Windows 11 / Server 2025'; s = 'required'; m = $ms; d = 'Worker als SYSTEM-Aufgabe' },
-    @{ r = 'ext:bits'; t = 'library'; n = 'Background Intelligent Transfer Service (BitsTransfer)'; v = 'Windows 11 / Server 2025'; s = 'optional'; m = $ms; d = 'Server-Cache-Downloads' },
-    @{ r = 'ext:winget'; t = 'application'; n = 'Windows Package Manager (winget, Microsoft.DesktopAppInstaller)'; v = '1.x'; s = 'optional'; m = $ms; d = 'Third-Party-Updates' },
-    @{ r = 'ext:rsat-ad'; t = 'library'; n = 'RSAT: Active Directory PowerShell module (ActiveDirectory)'; v = 'Windows 11 / Server 2025'; s = 'optional'; m = $ms; d = 'Benutzer, Gruppen, LAPS, AD-Hygiene' },
-    @{ r = 'ext:rsat-gp'; t = 'library'; n = 'RSAT: Group Policy Management (GroupPolicy)'; v = 'Windows 11 / Server 2025'; s = 'optional'; m = $ms; d = 'GPO-Verwaltung, Sicherheitsvorlagen' },
-    @{ r = 'ext:rsat-dhcp'; t = 'library'; n = 'RSAT: DHCP Server tools (DhcpServer, netsh dhcp)'; v = 'Windows 11 / Server 2025'; s = 'optional'; m = $ms; d = 'MAC-Tabelle aus DHCP' },
-    @{ r = 'ext:laps'; t = 'library'; n = 'Windows LAPS (LAPS module)'; v = 'Windows 11 24H2 / Server 2025'; s = 'optional'; m = $ms; d = 'Lokale Administratorkennwörter' },
-    @{ r = 'ext:windows-server-backup'; t = 'library'; n = 'Windows Server Backup (WindowsServerBackup)'; v = 'Windows Server 2025'; s = 'optional'; m = $ms; d = 'Prüfung der Datensicherung' },
-    @{ r = 'ext:chocolatey'; t = 'application'; n = 'Chocolatey'; v = 'any'; s = 'optional'; m = [ordered]@{ name = 'Chocolatey Software, Inc.'; url = @('https://chocolatey.org') }; d = 'Optionale Paketquelle' },
-    @{ r = 'ext:dell-command-update'; t = 'application'; n = 'Dell Command | Update (dcu-cli)'; v = 'any'; s = 'optional'; m = [ordered]@{ name = 'Dell Inc.'; url = @('https://www.dell.com') }; d = 'Treiber/BIOS auf Dell-Geräten' }
+    @{ r = 'cpe:2.3:o:microsoft:windows_11_24h2:-:*:*:*:*:*:x64:*'; t = 'operating-system'; n = 'Microsoft Windows 11'; v = '24H2'; f = 'Windows 11 24H2'; d = "Unterstütztes Betriebssystem (Arbeitsplätze). $osNote" },
+    @{ r = 'cpe:2.3:o:microsoft:windows_server_2025:-:*:*:*:*:*:*:*'; t = 'operating-system'; n = 'Microsoft Windows Server 2025'; v = '2025'; f = 'Windows Server 2025'; d = "Unterstütztes Betriebssystem (Server). $osNote" },
+    @{ r = 'cpe:2.3:a:microsoft:powershell:5.1:*:*:*:*:*:*:*'; t = 'platform'; n = 'Windows PowerShell'; v = '5.1'; f = 'powershell.exe'; d = 'Laufzeitumgebung, Bestandteil von Windows.' },
+    @{ r = 'cpe:2.3:a:microsoft:.net_framework:4.8.1:*:*:*:*:*:*:*'; t = 'framework'; n = 'Microsoft .NET Framework'; v = '4.8.1'; f = 'PresentationFramework.dll'; d = 'WPF für die grafische Oberfläche, Bestandteil von Windows.' }
 )
 $extComps = foreach ($x in $dep) {
-    [ordered]@{ type = $x.t; 'bom-ref' = $x.r; manufacturer = $x.m; name = $x.n; version = $x.v; scope = $x.s; description = "$($x.d) – nicht im Paket enthalten, wird vom Betriebssystem bzw. separat bereitgestellt." }
+    [ordered]@{ type = $x.t; 'bom-ref' = $x.r; supplier = $ms; manufacturer = $ms; name = $x.n; version = $x.v; scope = 'excluded'; cpe = $x.r; licenses = $msLic
+        description = "$($x.d) Nicht im Lieferumfang: Prüfsumme entfällt, Bezug und Aktualisierung über Windows Update."
+        properties = @(Props $x.f 'executable' 'no archive' 'unstructured') }
 }
 
 # --- genutzte Online-Dienste / Datenquellen --------------------------------------
@@ -107,7 +105,7 @@ $bom = [ordered]@{
                    @($dep | ForEach-Object { [ordered]@{ ref = $_.r; dependsOn = @() } })
     compositions = @(
         [ordered]@{ aggregate = 'complete'; assemblies = @($fileRefs); dependencies = @($appRef) },
-        [ordered]@{ aggregate = 'unknown'; assemblies = @($dep | ForEach-Object { $_.r }) })
+        [ordered]@{ aggregate = 'incomplete_first_party_only'; dependencies = @($dep | ForEach-Object { $_.r }) })
 }
 New-Item -ItemType Directory -Path (Split-Path -Parent $OutFile) -Force | Out-Null
 [IO.File]::WriteAllText($OutFile, ($bom | ConvertTo-Json -Depth 30), (New-Object System.Text.UTF8Encoding($false)))
