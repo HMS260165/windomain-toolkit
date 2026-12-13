@@ -1,0 +1,381 @@
+﻿# =============================================================================
+# DomainUpdate v4.7 - Überwachung: ablaufende Zertifikate, Datensicherung, Update-Priorisierung (KEV/EPSS) als Übersicht.
+# Nur lesen. Links zu Microsoft Learn bzw. Hersteller (per Websuche geprüft, 13.12.2026).
+# =============================================================================
+
+$script:DUMonDocs = @{
+    CertCa    = 'https://learn.microsoft.com/en-us/windows-server/identity/ad-cs/renew-root-ca-certificate'
+    Cert      = 'https://learn.microsoft.com/en-us/windows/win32/seccrypto/certification-authority-renewal'
+    Wsb       = 'https://learn.microsoft.com/en-us/powershell/module/windowsserverbackup'
+    Veeam     = 'https://helpcenter.veeam.com/docs/agentforwindows/userguide/appendix_events.html'
+    VeeamVbr  = 'https://helpcenter.veeam.com/docs/vbr/events/event_190.html'
+    Vss       = 'https://learn.microsoft.com/en-us/windows-server/storage/file-server/volume-shadow-copy-service'
+    Kev       = 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog'
+}
+
+function Get-DUMonitorSettings([hashtable]$Config) {
+    $s = @{ CertWarnDays = 30; CertInfoDays = 60; Urls = @(); BackupMaxHours = 26; ShadowMaxHours = 48; RunDays = 30 }
+    if ($Config -and $Config.Monitoring) { foreach ($k in @($Config.Monitoring.Keys)) { $s[$k] = $Config.Monitoring[$k] } }
+    $s
+}
+
+# ------------------------------ Zertifikate ------------------------------
+$script:CertStoreBlock = {
+    $out = @()
+    foreach ($st in @('My', 'Remote Desktop', 'WebHosting')) {
+        $p = "Cert:\LocalMachine\$st"
+        if (-not (Test-Path $p)) { continue }
+        foreach ($c in @(Get-ChildItem $p -ErrorAction SilentlyContinue)) {
+            $eku = @(); try { $eku = @($c.EnhancedKeyUsageList | ForEach-Object { [string]$_.FriendlyName }) } catch { }
+            $tpl = ''; try { $ext = $c.Extensions | Where-Object { $_.Oid.Value -in '1.3.6.1.4.1.311.21.7', '1.3.6.1.4.1.311.20.2' } | Select-Object -First 1; if ($ext) { $tpl = ($ext.Format($false) -replace 'Template=', '' -split ',')[0] } } catch { }
+            $isCa = $false; try { $bc = $c.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' } | Select-Object -First 1; if ($bc) { $isCa = [bool]$bc.CertificateAuthority } } catch { }
+            $out += [pscustomobject]@{ Store = $st; Subject = [string]$c.Subject; Issuer = [string]$c.Issuer; NotAfter = $c.NotAfter; NotBefore = $c.NotBefore; Thumbprint = [string]$c.Thumbprint
+                                       HasKey = [bool]$c.HasPrivateKey; Eku = ($eku -join ', '); Template = $tpl; IsCa = $isCa; Dns = (@($c.DnsNameList | ForEach-Object { [string]$_ }) -join ', ') }
+        }
+    }
+    $out
+}
+function Get-DUCertificateFindings {
+    <# Bewertet Zertifikate (testbar). Ein abgelaufenes Zertifikat zählt nicht, wenn es für denselben Namen ein neueres gültiges gibt. #>
+    param([object[]]$Certs, [hashtable]$Settings, [datetime]$Now = (Get-Date))
+    if (-not $Settings) { $Settings = Get-DUMonitorSettings $null }
+    $all = @($Certs)
+    foreach ($c in $all) {
+        $days = [int]([datetime]$c.NotAfter - $Now).TotalDays
+        $newer = @($all | Where-Object { $_.Quelle -eq $c.Quelle -and $_.Subject -eq $c.Subject -and $_.Thumbprint -ne $c.Thumbprint -and [datetime]$_.NotAfter -gt [datetime]$c.NotAfter -and [datetime]$_.NotAfter -gt $Now.AddDays([int]$Settings.CertWarnDays) })
+        $amp = 'Grün'; $rec = ''
+        if ($newer) { $amp = 'Info'; $rec = "Ersetzt durch ein neueres Zertifikat (gültig bis $(([datetime]$newer[0].NotAfter).ToString('dd.MM.yyyy'))) - das alte kann entfernt werden." }
+        elseif ($days -lt 0) { $amp = 'Rot'; $rec = 'Abgelaufen: erneuern oder entfernen, falls nicht mehr benutzt.' }
+        elseif ($days -le [int]$Settings.CertWarnDays) { $amp = 'Rot'; $rec = "Läuft in $days Tagen ab: jetzt erneuern." }
+        elseif ($days -le [int]$Settings.CertInfoDays) { $amp = 'Gelb'; $rec = "Läuft in $days Tagen ab: Erneuerung planen." }
+        if ($amp -in 'Rot', 'Gelb' -and $c.Template -and $c.HasKey) { $rec += ' Automatische Registrierung prüfen (Vorlage ' + $c.Template + ').' }
+        $doc = $script:DUMonDocs.Cert; if ($c.IsCa) { $doc = $script:DUMonDocs.CertCa; if ($amp -in 'Rot', 'Gelb') { $rec = "Zertifikat einer Zertifizierungsstelle! $rec" } }
+        $name = ([string]$c.Subject -replace '^CN=', '' -split ',')[0]
+        [pscustomobject]@{ Quelle = [string]$c.Quelle; Speicher = [string]$c.Store; Name = $name; Aussteller = (([string]$c.Issuer -replace '^CN=', '') -split ',')[0]; Ablauf = ([datetime]$c.NotAfter).ToString('yyyy-MM-dd'); Tage = $days
+                           Ampel = $amp; Empfehlung = $rec; Zweck = [string]$c.Eku; Vorlage = [string]$c.Template; Fingerabdruck = [string]$c.Thumbprint; Doku = $doc }
+    }
+}
+function Get-DUMonitorUrl {
+    <# .SYNOPSIS  Zusätzliche HTTPS-Adressen für die Zertifikatsprüfung = Monitoring.Urls aus der Konfiguration. #>
+    [CmdletBinding()] param([string]$ConfigPath, [hashtable]$Config)
+    $cfg = Get-DUConfigOrDefault $Config $ConfigPath
+    @((Get-DUMonitorSettings $cfg).Urls | Where-Object { $_ } | ForEach-Object { ([string]$_).Trim() } | Select-Object -Unique)
+}
+function Set-DUConfigValue {
+    <#
+    .SYNOPSIS  Setzt EINEN Wert in der Konfigurationsdatei (psd1), ohne andere Einstellungen oder Kommentare anzufassen:
+               ersetzt nur die Zeile 'Schlüssel = …' im Abschnitt bzw. ergänzt Zeile/Abschnitt. Vorher Sicherung Config\Backup\<Zeit>_<Abschnitt>.<Schlüssel>\,
+               danach Prüfung, ob die Datei gültig ist (sonst bleibt die alte unverändert).
+    .EXAMPLE   Set-DUConfigValue -Section Monitoring -Key Urls -Value @('mail.firma.de') -WhatIf
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory)][ValidatePattern('^\w+$')][string]$Section, [Parameter(Mandatory)][ValidatePattern('^\w+$')][string]$Key, [AllowEmptyCollection()][AllowNull()][object]$Value, [string]$Comment, [string]$ConfigPath, [hashtable]$Config)
+    $cfg = Get-DUConfigOrDefault $Config $ConfigPath
+    $file = [string]$cfg._ConfigPath; if (-not $file) { $file = $ConfigPath }
+    if (-not $file -or -not (Test-Path -LiteralPath $file)) { throw 'Konfigurationsdatei nicht gefunden.' }
+    $q = { param($s) "'" + ([string]$s -replace "'", "''") + "'" }
+    $lit = if ($null -eq $Value) { '$null' } elseif ($Value -is [bool]) { "`$$($Value.ToString().ToLower())" } elseif ($Value -is [int] -or $Value -is [double]) { [string]$Value }
+           elseif ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) { '@(' + ((@($Value) | ForEach-Object { & $q $_ }) -join ', ') + ')' } else { & $q $Value }
+    $text = [IO.File]::ReadAllText($file)
+    $nl = if ($text -match "`r`n") { "`r`n" } else { "`n" }
+    $lines = [System.Collections.Generic.List[string]]::new([string[]]($text -split "`r?`n"))
+    $start = -1; for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match "^\s*$Section\s*=\s*@\{") { $start = $i; break } }
+    $cm = if ($Comment) { "   # $Comment" } else { '' }
+    if ($start -lt 0) {
+        $end = -1; for ($i = $lines.Count - 1; $i -ge 0; $i--) { if ($lines[$i] -match '^\s*\}\s*$') { $end = $i; break } }
+        if ($end -lt 0) { throw 'Aufbau der Konfigurationsdatei nicht erkannt (schließende Klammer fehlt).' }
+        $lines.InsertRange($end, [string[]]@('', "    $Section = @{", "        $Key = $lit$cm", '    }'))
+    } else {
+        $depth = 0; $end = -1; $hit = -1
+        for ($i = $start; $i -lt $lines.Count; $i++) {
+            $l = ($lines[$i] -replace "'[^']*'", "''") -replace '#.*$', ''
+            if ($i -gt $start -and $depth -eq 1 -and $lines[$i] -match "^\s*$Key\s*=") { $hit = $i }
+            $depth += ([regex]::Matches($l, '\{')).Count - ([regex]::Matches($l, '\}')).Count
+            if ($depth -le 0) { $end = $i; break }
+        }
+        if ($end -lt 0) { throw "Abschnitt $Section nicht vollständig erkannt." }
+        if ($hit -ge 0) {
+            $old = $lines[$hit]
+            if ($old -match "^\s*$Key\s*=\s*@\([^)]*$" ) { throw "Der Wert $Section.$Key steht über mehrere Zeilen - bitte in der Konfiguration selbst ändern." }
+            $ind = ([regex]::Match($old, '^\s*')).Value
+            # Kommentar der Zeile behalten: erstes '#' außerhalb von '…'
+            $inq = $false; $ci = -1; for ($j = 0; $j -lt $old.Length; $j++) { $ch = $old[$j]; if ($ch -eq "'") { $inq = -not $inq } elseif ($ch -eq '#' -and -not $inq) { $ci = $j; break } }
+            $oc = if ($ci -ge 0) { '   ' + $old.Substring($ci) } elseif ($cm) { $cm } else { '' }
+            $lines[$hit] = "$ind$Key = $lit$oc"
+        } else {
+            if ($lines[$start] -match '\}\s*$') { throw "Abschnitt $Section steht in einer Zeile - bitte in der Konfiguration selbst ändern." }
+            $lines.Insert($start + 1, "        $Key = $lit$cm")
+        }
+    }
+    $newText = ($lines -join $nl)
+    $tmp = [IO.Path]::Combine([IO.Path]::GetTempPath(), "du_cfg_$([guid]::NewGuid().ToString('N')).psd1")
+    [IO.File]::WriteAllText($tmp, $newText, (New-Object Text.UTF8Encoding($true)))
+    try { $chk = Import-PowerShellDataFile -Path $tmp } catch { Remove-Item $tmp -Force -ErrorAction SilentlyContinue -WhatIf:$false; throw "Änderung abgebrochen, die Datei wäre ungültig: $($_.Exception.Message)" }
+    Remove-Item $tmp -Force -ErrorAction SilentlyContinue -WhatIf:$false
+    if (-not $chk.ContainsKey($Section)) { throw 'Änderung abgebrochen (Abschnitt nach dem Schreiben nicht lesbar).' }
+    if (-not $PSCmdlet.ShouldProcess($file, "$Section.$Key = $lit")) { return }
+    $bd = Join-Path (Join-Path (Split-Path $file) 'Backup') ("{0}_{1}.{2}" -f (Get-Date -Format 'yyyyMMdd_HHmmss'), $Section, $Key)
+    New-Item -ItemType Directory -Path $bd -Force | Out-Null; Copy-Item -LiteralPath $file -Destination $bd -Force
+    [IO.File]::WriteAllText($file, $newText, (New-Object Text.UTF8Encoding($true)))
+    Write-DULog "Konfiguration: $Section.$Key = $lit (Sicherung $bd)" 'OK'
+}
+function Set-DUMonitorUrl {
+    <# .SYNOPSIS  Monitoring.Urls in der Konfiguration setzen (ersetzt die Liste; nur diese Zeile wird geändert, vorher Sicherung).
+       .EXAMPLE   Set-DUMonitorUrl -Url 'mail.firma.de', 'remote.firma.de:4433' #>
+    [CmdletBinding(SupportsShouldProcess)] param([AllowEmptyCollection()][string[]]$Url = @(), [string]$ConfigPath, [hashtable]$Config)
+    $list = @($Url | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -Unique)
+    $p = @{ Section = 'Monitoring'; Key = 'Urls'; Value = $list; Comment = 'zusätzliche HTTPS-Adressen für die Zertifikatsprüfung'; WhatIf = [bool]$WhatIfPreference; Confirm = $false }
+    if ($Config) { $p.Config = $Config } elseif ($ConfigPath) { $p.ConfigPath = $ConfigPath }
+    Set-DUConfigValue @p
+}
+function ConvertTo-DUHostPort([string]$Url) {
+    $u = ([string]$Url).Trim() -replace '^https?://', '' -replace '/.*$', ''
+    if ($u -match '^\[(.+)\](?::(\d+))?$') { return @($Matches[1], $(if ($Matches[2]) { [int]$Matches[2] } else { 443 })) }
+    $h, $p = $u -split ':', 2
+    @($h, $(if ($p -match '^\d+$') { [int]$p } else { 443 }))
+}
+function Get-DUCertificateHealth {
+    <#
+    .SYNOPSIS  Ablaufende Zertifikate: Computerzertifikate aller Server aus dem AD (Speicher Eigene, Remotedesktop, Webhosting) per WinRM,
+               HTTPS-Weboberflächen aller Geräte aus dem letzten Netzwerkscan (Netzwerk & Domäne) und eigene Adressen (Get-/Set-DUMonitorUrl, Monitoring.Urls).
+               Je Quelle eine Übersichtszeile (Speicher 'Übersicht'): was geprüft wurde bzw. warum nicht.
+    .PARAMETER ComputerName  Server; ohne Angabe alle aktiven Server aus dem AD.
+    .PARAMETER NoWeb         Weboberflächen und Adressen nicht prüfen.
+    .EXAMPLE   Get-DUCertificateHealth | Where-Object Ampel -ne 'Grün' | Format-Table Ampel, Quelle, Name, Ablauf, Tage
+    #>
+    [CmdletBinding()] param([string[]]$ComputerName, [switch]$NoWeb, [string]$ConfigPath, [hashtable]$Config, [pscredential]$Credential, [object[]]$Certs, [object[]]$WebTargets, [object]$Doc)
+    $cfg = Get-DUConfigOrDefault $Config $ConfigPath; $set = Get-DUMonitorSettings $cfg
+    $sum = New-Object System.Collections.Generic.List[object]
+    $S = { param($q, $typ, $amp, $txt) $sum.Add([pscustomobject]@{ Quelle = $q; Speicher = 'Übersicht'; Name = $typ; Aussteller = ''; Ablauf = ''; Tage = $null; Ampel = $amp; Empfehlung = $txt; Zweck = ''; Vorlage = ''; Fingerabdruck = ''; Doku = '' }) }
+    if (-not $Certs) {
+        $Certs = @()
+        # 1) Server aus dem AD
+        if (-not $ComputerName) {
+            try {
+                $ctx = Get-DUAdContext
+                $ComputerName = @(Search-DUAd -Base $ctx.Dn -Filter '(&(objectCategory=computer)(operatingSystem=*Server*)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))' -Props 'dNSHostName', 'name' | ForEach-Object { if ($_.dNSHostName) { [string]$_.dNSHostName } else { [string]$_.name } } | Where-Object { $_ } | Sort-Object -Unique)
+            } catch { & $S 'AD' 'Server' 'Gelb' "Server konnten nicht aus dem AD gelesen werden: $($_.Exception.Message)" }
+        }
+        if (@($ComputerName).Count) {
+            Write-DULog "Zertifikate: $(@($ComputerName).Count) Server per WinRM …"
+            foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:CertStoreBlock -Credential $Credential)) {
+                $n = ($r.ComputerName -split '\.')[0].ToUpper()
+                if (-not $r.Ok) { Write-DULog "$n : Zertifikate | FEHLER: $($r.Error)" 'WARN'; & $S $n 'Server (WinRM)' 'Gelb' "nicht geprüft: $($r.Error)"; continue }
+                $cs = @($r.Data | Where-Object { $_ })
+                foreach ($c in $cs) { $c | Add-Member -NotePropertyName Quelle -NotePropertyValue $n -Force; $Certs += $c }
+                & $S $n 'Server (WinRM)' 'Info' "$($cs.Count) Computerzertifikat(e) gelesen$(if (-not $cs.Count) { ' (keine vorhanden - z. B. kein IIS/RDS/Zertifizierungsstelle)' })"
+            }
+        } elseif (-not $sum.Count) { & $S 'AD' 'Server' 'Gelb' 'keine aktiven Server im AD gefunden' }
+        # 2) HTTPS-Weboberflächen aus dem Netzwerkscan + eigene Adressen
+        if (-not $NoWeb) {
+            if ($null -eq $WebTargets) {
+                $WebTargets = @()
+                if (-not $Doc) { try { $Doc = Get-DUDomainDoc -Cached -Config $cfg } catch { } }
+                if ($Doc) {
+                    foreach ($n in @(@($Doc.Network) | Where-Object { $_ -and $_.WebUrl })) {
+                        foreach ($u in @(([string]$n.WebUrl) -split '\s+' | Where-Object { $_ -like 'https://*' })) {
+                            $hp = ConvertTo-DUHostPort $u
+                            $WebTargets += [pscustomobject]@{ Host = $hp[0]; Port = $hp[1]; Label = "$(if ($n.Name) { ([string]$n.Name -split '\.')[0] } else { $n.IP }) ($($hp[0]):$($hp[1]))"; Kind = 'Weboberfläche' }
+                        }
+                    }
+                    if (-not $WebTargets.Count) { & $S 'Netzwerkscan' 'Weboberflächen' 'Info' "im letzten Netzwerkscan ($($Doc.Collected)) keine Geräte mit HTTPS-Weboberfläche" }
+                } else { & $S 'Netzwerkscan' 'Weboberflächen' 'Info' 'noch kein Netzwerkscan vorhanden (Menü Netzwerk: Netzwerk & Domäne erfassen) - Weboberflächen nicht geprüft' }
+                $urls = @(Get-DUMonitorUrl -Config $cfg)
+                foreach ($u in $urls) { $hp = ConvertTo-DUHostPort $u; $WebTargets += [pscustomobject]@{ Host = $hp[0]; Port = $hp[1]; Label = "$($hp[0]):$($hp[1])"; Kind = 'Adresse' } }
+                if (-not $urls.Count) { & $S 'Monitoring.Urls' 'Webadressen' 'Info' 'keine zusätzlichen Adressen in Monitoring.Urls (Knopf "Adressen (Monitoring.Urls) …", z. B. Mailserver, Webseite, VPN)' }
+                else { & $S 'Monitoring.Urls' 'Webadressen' 'Info' "aus der Konfiguration: $($urls -join ', ')" }
+            }
+            $seen = @{}
+            foreach ($w in @($WebTargets)) {
+                $key = "$($w.Host):$($w.Port)".ToLower(); if ($seen[$key]) { continue }; $seen[$key] = $true
+                $x = Invoke-DURawHttp -IP $w.Host -Port ([int]$w.Port) -Tls -TimeoutMs 4000
+                if ($x.Cert) {
+                    $Certs += [pscustomobject]@{ Quelle = $w.Label; Store = $w.Kind; Subject = $x.Cert.Subject; Issuer = $x.Cert.Issuer; NotAfter = $x.Cert.NotAfter; Thumbprint = $x.Cert.Thumbprint; HasKey = $false; Eku = 'Serverauthentifizierung'; Template = ''; IsCa = $false }
+                } else { & $S $w.Label $w.Kind 'Gelb' "Zertifikat nicht lesbar: $($x.Error)" }
+            }
+            if ($seen.Count) { & $S 'Web' 'Weboberflächen/Adressen' 'Info' "$($seen.Count) HTTPS-Adresse(n) abgefragt" }
+        }
+    }
+    $f = @(Get-DUCertificateFindings -Certs $Certs -Settings $set | Sort-Object @{ e = { @{ Rot = 0; Gelb = 1; Info = 2; 'Grün' = 3 }[$_.Ampel] } }, Tage)
+    $ok = @($f | Where-Object Ampel -eq 'Grün').Count
+    if ($f.Count) { & $S 'Gesamt' 'Ergebnis' 'Info' "$($f.Count) Zertifikat(e): $(@($f | Where-Object Ampel -eq 'Rot').Count) Rot, $(@($f | Where-Object Ampel -eq 'Gelb').Count) Gelb, $ok gültig (über 'Auch gültige anzeigen' einblenden)" }
+    @($f) + $sum.ToArray()
+}
+
+# ------------------------------ Datensicherung ------------------------------
+$script:BackupBlock = {
+    $o = [ordered]@{ Name = $env:COMPUTERNAME; Wsb = $null; Veeam = @(); VeeamSvc = @(); Shadows = @(); Other = @(); Wbadmin = '' }
+    try {
+        if (Get-Command Get-WBSummary -ErrorAction SilentlyContinue) {
+            $s = Get-WBSummary -ErrorAction Stop
+            $o.Wsb = [pscustomobject]@{ LastSuccess = $s.LastSuccessfulBackupTime; LastResult = [string]$s.LastBackupResultHR; LastTime = $s.LastBackupTime; Next = $s.NextBackupTime; Versions = [int]$s.NumberOfVersions; Detailed = [string]$s.DetailedMessage }
+        }
+    } catch { $o.Wbadmin = $_.Exception.Message }
+    foreach ($ln in @('Veeam Agent', 'Veeam Backup')) {
+        try {
+            foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = $ln; Id = 190 } -MaxEvents 10 -ErrorAction Stop)) {
+                $m = [string]$e.Message; $res = 'unbekannt'
+                if ($m -match '(?i)\bfailed\b|fehlgeschlagen') { $res = 'Failed' } elseif ($m -match '(?i)\bwarning\b|warnung') { $res = 'Warning' } elseif ($m -match '(?i)\bsuccess') { $res = 'Success' }
+                $o.Veeam += [pscustomobject]@{ Log = $ln; Time = $e.TimeCreated; Result = $res; Text = ($m -replace '\s+', ' ').Substring(0, [math]::Min(200, ($m -replace '\s+', ' ').Length)) }
+            }
+        } catch { }
+    }
+    foreach ($sv in @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^Veeam' })) { $o.VeeamSvc += "$($sv.DisplayName) ($($sv.Status))" }
+    foreach ($sv in @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^(obengine|AcronisAgent|AcrSch2Svc|MMS|BackupExec|Arcserve|CASAD2DWebSvc|UrBackup|Altaro|NovaBackup|cbbackup)' })) { $o.Other += "$($sv.DisplayName) ($($sv.Status))" }
+    try {
+        $vols = @{}; foreach ($v in @(Get-CimInstance Win32_Volume -ErrorAction Stop | Where-Object { $_.DriveLetter })) { $vols[[string]$v.DeviceID] = [string]$v.DriveLetter }
+        foreach ($g in @(Get-CimInstance Win32_ShadowCopy -ErrorAction Stop | Group-Object VolumeName)) {
+            $last = @($g.Group | Sort-Object InstallDate -Descending)[0]
+            $o.Shadows += [pscustomobject]@{ Volume = $(if ($vols[[string]$g.Name]) { $vols[[string]$g.Name] } else { [string]$g.Name }); Count = $g.Count; Last = $last.InstallDate }
+        }
+    } catch { }
+    [pscustomobject]$o
+}
+function Get-DUBackupFindings {
+    <# Bewertet die Sicherungsdaten (testbar). #>
+    param([object[]]$Data, [hashtable]$Settings, [datetime]$Now = (Get-Date))
+    if (-not $Settings) { $Settings = Get-DUMonitorSettings $null }
+    $max = [int]$Settings.BackupMaxHours
+    foreach ($d in @($Data)) {
+        $pc = ([string]$d.Name).ToUpper()
+        $R = { param($id, $check, $amp, $val, $rec, $doc) [pscustomobject]@{ Computer = $pc; Id = $id; Pruefung = $check; Ampel = $amp; Wert = [string]$val; Empfehlung = [string]$rec; Doku = [string]$doc } }
+        if ($d.Error) { & $R 'B00' 'Erreichbarkeit' 'Gelb' $d.Error 'WinRM prüfen.' ''; continue }
+        $found = $false
+        if ($d.Wsb -and ($d.Wsb.LastSuccess -or $d.Wsb.LastTime)) {
+            $found = $true
+            $ls = $null; try { if ($d.Wsb.LastSuccess -and ([datetime]$d.Wsb.LastSuccess).Year -gt 2000) { $ls = [datetime]$d.Wsb.LastSuccess } } catch { }
+            $h = if ($ls) { [int]($Now - $ls).TotalHours } else { 99999 }
+            $bad = ([string]$d.Wsb.LastResult -notin '', '0')
+            $amp = 'Grün'; $rec = ''
+            if (-not $ls -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzte erfolgreiche Sicherung älter als $max Stunden: Sicherungsziel, Zeitplan und Ereignisprotokoll (Microsoft-Windows-Backup) prüfen." }
+            elseif ($bad) { $amp = 'Gelb'; $rec = "Letzter Lauf mit Fehler $($d.Wsb.LastResult): $($d.Wsb.Detailed)" }
+            & $R 'B01' 'Windows Server-Sicherung' $amp "letzte erfolgreiche: $(if ($ls) { $ls.ToString('dd.MM.yyyy HH:mm') } else { 'keine' }), $($d.Wsb.Versions) Versionen, nächste: $(if ($d.Wsb.Next) { ([datetime]$d.Wsb.Next).ToString('dd.MM.yyyy HH:mm') } else { 'nicht geplant' })" $rec $script:DUMonDocs.Wsb
+        }
+        if (@($d.Veeam).Count) {
+            $found = $true
+            $last = @($d.Veeam | Sort-Object Time -Descending)[0]
+            $lastOk = @($d.Veeam | Where-Object { $_.Result -in 'Success', 'Warning' } | Sort-Object Time -Descending)[0]
+            $h = if ($lastOk) { [int]($Now - [datetime]$lastOk.Time).TotalHours } else { 99999 }
+            $amp = 'Grün'; $rec = ''
+            if ($last.Result -eq 'Failed' -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzter Veeam-Lauf fehlgeschlagen oder letzte erfolgreiche Sicherung älter als $max Stunden: Veeam-Konsole prüfen." }
+            elseif ($last.Result -eq 'Warning') { $amp = 'Gelb'; $rec = 'Letzter Lauf mit Warnung: Details in der Veeam-Konsole.' }
+            $doc = if ($last.Log -eq 'Veeam Backup') { $script:DUMonDocs.VeeamVbr } else { $script:DUMonDocs.Veeam }
+            & $R 'B02' "Veeam ($($last.Log))" $amp "letzter Lauf $(([datetime]$last.Time).ToString('dd.MM.yyyy HH:mm')): $($last.Result)$(if ($lastOk) { ", letzte erfolgreiche $(([datetime]$lastOk.Time).ToString('dd.MM.yyyy HH:mm'))" })" $rec $doc
+        }
+        elseif (@($d.VeeamSvc).Count) { $found = $true; & $R 'B02' 'Veeam' 'Gelb' "Dienst vorhanden ($(@($d.VeeamSvc) -join ', ')), aber kein Auftragsende (Ereignis 190) im Protokoll" 'Prüfen, ob Sicherungsaufträge eingerichtet sind und laufen.' $script:DUMonDocs.Veeam }
+        if (@($d.Other).Count) { $found = $true; & $R 'B03' 'Andere Sicherungssoftware' 'Info' (@($d.Other) -join ', ') 'Ergebnis in der jeweiligen Konsole prüfen (DomainUpdate wertet nur Windows Server-Sicherung und Veeam aus).' '' }
+        foreach ($sh in @($d.Shadows)) {
+            $h = 99999; try { $h = [int]($Now - [datetime]$sh.Last).TotalHours } catch { }
+            $amp = 'Grün'; $rec = ''; if ($h -gt [int]$Settings.ShadowMaxHours) { $amp = 'Gelb'; $rec = "Letzte Schattenkopie älter als $($Settings.ShadowMaxHours) Stunden: Zeitplan der Schattenkopien (Vorgängerversionen) prüfen." }
+            & $R 'B04' "Schattenkopien $($sh.Volume)" $amp "$($sh.Count) Kopien, letzte $(try { ([datetime]$sh.Last).ToString('dd.MM.yyyy HH:mm') } catch { '?' })" $rec $script:DUMonDocs.Vss
+        }
+        if (-not $found) { & $R 'B05' 'Datensicherung erkannt' 'Rot' 'keine Windows Server-Sicherung, kein Veeam, keine bekannte Sicherungssoftware gefunden' 'Sicherung einrichten (z. B. Windows Server-Sicherung oder Veeam Agent) - Schattenkopien ersetzen keine Sicherung.' $script:DUMonDocs.Wsb }
+    }
+}
+function Get-DUBackupHealth {
+    <#
+    .SYNOPSIS  Prüfung der Datensicherung je Server: Windows Server-Sicherung (Get-WBSummary), Veeam (Ereignis 190), andere Sicherungssoftware, Schattenkopien. Nur lesen.
+    .EXAMPLE   Get-DUBackupHealth | Format-Table Ampel, Computer, Pruefung, Wert -AutoSize
+    #>
+    [CmdletBinding()] param([string[]]$ComputerName, [string]$ConfigPath, [hashtable]$Config, [pscredential]$Credential, [object[]]$Data)
+    $cfg = Get-DUConfigOrDefault $Config $ConfigPath; $set = Get-DUMonitorSettings $cfg
+    if (-not $Data) {
+        if (-not $ComputerName) {
+            $ctx = Get-DUAdContext
+            $ComputerName = @(Search-DUAd -Base $ctx.Dn -Filter '(&(objectCategory=computer)(operatingSystem=*Server*)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))' -Props 'dNSHostName', 'name' | ForEach-Object { if ($_.dNSHostName) { [string]$_.dNSHostName } else { [string]$_.name } } | Where-Object { $_ } | Sort-Object -Unique)
+        }
+        Write-DULog "Datensicherung: $(@($ComputerName).Count) Server per WinRM …"
+        $Data = @(foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:BackupBlock -Credential $Credential)) { if ($r.Ok) { $r.Data } else { [pscustomobject]@{ Name = ($r.ComputerName -split '\.')[0]; Error = [string]$r.Error } } })
+    }
+    $f = @(Get-DUBackupFindings -Data $Data -Settings $set)
+    Write-DULog ("Datensicherung: {0} Rot, {1} Gelb" -f @($f | Where-Object Ampel -eq 'Rot').Count, @($f | Where-Object Ampel -eq 'Gelb').Count)
+    $f
+}
+
+# ------------------------------ Update-Priorisierung (Übersicht) ------------------------------
+function Get-DULatestDetails {
+    # Letzter Stand je Computer aus den Läufen der letzten x Tage (Details.csv)
+    param([hashtable]$Config, [int]$Days = 30)
+    $seen = @{}; $rows = New-Object System.Collections.Generic.List[object]
+    $dirs = @(Get-ChildItem -Path $Config.Reporting.OutputPath -Directory -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-$Days) -and (Test-Path (Join-Path $_.FullName 'Details.csv')) } | Sort-Object Name -Descending)
+    foreach ($d in $dirs) {
+        $csv = @(Import-Csv -Path (Join-Path $d.FullName 'Details.csv') -Delimiter ';' -Encoding UTF8)
+        $here = @($csv | ForEach-Object { ([string]$_.ComputerName).ToUpper() } | Sort-Object -Unique)
+        foreach ($r in $csv) { $c = ([string]$r.ComputerName).ToUpper(); if ($seen.ContainsKey($c) -and $seen[$c] -ne $d.Name) { continue }; $r | Add-Member -NotePropertyName Lauf -NotePropertyValue $d.Name -Force; $rows.Add($r) }
+        foreach ($c in $here) { if (-not $seen.ContainsKey($c)) { $seen[$c] = $d.Name } }
+    }
+    $rows
+}
+function Get-DUVulnOverview {
+    <#
+    .SYNOPSIS  Offene Updates/Pakete aller Computer nach Dringlichkeit: P1 (aktiv ausgenutzt, CISA KEV, mit Frist) bis P4, EPSS, betroffene Computer. Grundlage: letzter Lauf je Computer (30 Tage).
+    .EXAMPLE   Get-DUVulnOverview | Format-Table Prioritaet, Name, Computer, KEV, Frist, EPSS -AutoSize
+    #>
+    [CmdletBinding()] param([string]$ConfigPath, [hashtable]$Config, [object[]]$Details, [object[]]$Kev, [datetime]$Now = (Get-Date))
+    $cfg = Get-DUConfigOrDefault $Config $ConfigPath; $set = Get-DUMonitorSettings $cfg
+    if (-not $Details) { $Details = @(Get-DULatestDetails -Config $cfg -Days ([int]$set.RunDays)) }
+    $open = @($Details | Where-Object { [string]$_.Result -notlike 'Succeeded*' })
+    if (-not $open) { return }
+    if (@($open | Where-Object { -not $_.Priority }).Count) { try { Add-DUVulnPriority -Details $open -Config $cfg } catch { Write-DULog "Priorisierung: $($_.Exception.Message)" 'WARN' } }
+    $kevMap = @{}
+    if (-not $Kev) { try { $kf = Update-DUVulnFeed -Config $cfg; $Kev = @((Get-Content $kf -Raw -Encoding UTF8 | ConvertFrom-Json).vulnerabilities) } catch { } }
+    foreach ($k in @($Kev)) { $kevMap[[string]$k.cveID] = $k }
+    $res = @(foreach ($g in @($open | Group-Object { "$($_.Type)|$(if ($_.Id) { $_.Id } else { $_.Name })" })) {
+        $f = $g.Group[0]
+        $pr = @($g.Group | ForEach-Object { [string]$_.Priority } | Where-Object { $_ } | Sort-Object)[0]
+        $kevs = @($g.Group | ForEach-Object { ([string]$_.KEV) -split ',' } | Where-Object { $_ } | Sort-Object -Unique)
+        $due = @($kevs | ForEach-Object { if ($kevMap[$_]) { [string]$kevMap[$_].dueDate } } | Where-Object { $_ } | Sort-Object)[0]
+        $ep = 0.0; foreach ($x in $g.Group) { try { if ([double]$x.EPSS -gt $ep) { $ep = [double]$x.EPSS } } catch { } }
+        $pcs = @($g.Group | ForEach-Object { ([string]$_.ComputerName -split '\.')[0].ToUpper() } | Sort-Object -Unique)
+        $amp = 'Info'
+        if ($pr -like 'P1*') { $amp = 'Rot' } elseif ($pr -like 'P2*') { $amp = 'Gelb' }
+        $over = ''; if ($due) { try { if ([datetime]$due -lt $Now) { $over = 'Frist überschritten' } } catch { } }
+        $cve = @($g.Group | ForEach-Object { ([string]$_.CVEs) -split '[,; ]+' } | Where-Object { $_ -match '^CVE-' } | Sort-Object -Unique)
+        $link = if ($f.Type -eq 'WindowsUpdate' -and $f.Id) { "https://support.microsoft.com/help/$(([string]$f.Id) -replace '^KB', '')" } elseif ($kevs) { $script:DUMonDocs.Kev } else { '' }
+        [pscustomobject]@{ Ampel = $amp; Prioritaet = $(if ($pr) { $pr } else { 'P4 Niedrig' }); Typ = [string]$f.Type; Id = [string]$f.Id; Name = [string]$f.Name; Anzahl = $pcs.Count; Computer = ($pcs -join ', ')
+                           KEV = ($kevs -join ', '); Frist = [string]$due; FristStatus = $over; EPSS = [math]::Round($ep, 3); Schweregrad = [string]$f.Severity; CVEs = (@($cve | Select-Object -First 10) -join ', ')
+                           Hinweis = [string]$f.VulnNote; Doku = $link }
+    })
+    $res | Sort-Object Prioritaet, @{ e = { -[double]$_.EPSS } }, @{ e = { -$_.Anzahl } }
+}
+
+function Export-DUMonitorReport {
+    <#
+    .SYNOPSIS  Gemeinsamer Bericht: Update-Priorisierung, Zertifikate, Datensicherung (HTML/CSV), optional per Mail/Teams (Send-DUMessage) - z. B. als geplanter Task.
+    .EXAMPLE   Export-DUMonitorReport -Send
+    #>
+    [CmdletBinding()] param([switch]$Send, [switch]$OnlyIssues, [string]$Path, [string]$ConfigPath, [hashtable]$Config, [pscredential]$Credential)
+    $cfg = Get-DUConfigOrDefault $Config $ConfigPath
+    $v = @(); $c = @(); $b = @()
+    try { $v = @(Get-DUVulnOverview -Config $cfg) } catch { Write-DULog "Übersicht Updates: $($_.Exception.Message)" 'WARN' }
+    try { $c = @(Get-DUCertificateHealth -Config $cfg -Credential $Credential) } catch { Write-DULog "Zertifikate: $($_.Exception.Message)" 'WARN' }
+    try { $b = @(Get-DUBackupHealth -Config $cfg -Credential $Credential) } catch { Write-DULog "Datensicherung: $($_.Exception.Message)" 'WARN' }
+    if ($OnlyIssues) { $v = @($v | Where-Object { $_.Ampel -in 'Rot', 'Gelb' }); $c = @($c | Where-Object { $_.Ampel -in 'Rot', 'Gelb' }); $b = @($b | Where-Object { $_.Ampel -in 'Rot', 'Gelb' }) }
+    if (-not $Path) { $Path = Join-Path $cfg.Reporting.OutputPath ("Ueberwachung_{0}" -f (Get-Date -Format 'yyyyMMdd_HHmm')) }
+    New-Item -ItemType Directory -Path $Path -Force | Out-Null
+    $v | Export-Csv (Join-Path $Path 'Updates-Prioritaet.csv') -Delimiter ';' -NoTypeInformation -Encoding UTF8
+    $c | Export-Csv (Join-Path $Path 'Zertifikate.csv') -Delimiter ';' -NoTypeInformation -Encoding UTF8
+    $b | Export-Csv (Join-Path $Path 'Datensicherung.csv') -Delimiter ';' -NoTypeInformation -Encoding UTF8
+    $enc = { param($t) [Net.WebUtility]::HtmlEncode([string]$t) }
+    $col = @{ Rot = '#EF9A9A'; Gelb = '#FFE082'; 'Grün' = '#A5D6A7'; Info = '#E3F2FD' }
+    $tbl = { param($rows, $cols) "<table><tr>$((@($cols | ForEach-Object { "<th>$_</th>" })) -join '')</tr>" + ((@($rows | ForEach-Object { $r = $_; "<tr>" + ((@($cols | ForEach-Object { if ($_ -eq 'Ampel') { "<td style='background:$($col[$r.Ampel]);font-weight:600'>$($r.Ampel)</td>" } else { "<td>$(& $enc $r.$_)</td>" } })) -join '') + "</tr>" })) -join '') + '</table>' }
+    $html = @"
+<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Überwachung</title><style>
+body{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#222;font-size:13px}h1{color:#1f4e79}h2{background:#1f4e79;color:#fff;padding:6px 10px;margin-top:28px}
+table{border-collapse:collapse;margin:6px 0 12px;width:100%}td,th{border:1px solid #ccc;padding:4px 7px;text-align:left;vertical-align:top}th{background:#eef3f8}.m{color:#777;font-size:11px}
+</style></head><body><h1>Überwachung: Updates, Zertifikate, Datensicherung</h1><p class="m">Erstellt $(Get-Date -Format 'dd.MM.yyyy HH:mm') mit DomainUpdate</p>
+<h2>Offene Updates nach Dringlichkeit ($($v.Count))</h2>$(& $tbl $v @('Ampel', 'Prioritaet', 'Name', 'Anzahl', 'Computer', 'KEV', 'Frist', 'FristStatus', 'EPSS'))
+<h2>Zertifikate ($(@($c | Where-Object { $_.Ampel -in 'Rot', 'Gelb' }).Count) auffällig)</h2>$(& $tbl @($c | Where-Object { $_.Ampel -ne 'Grün' }) @('Ampel', 'Quelle', 'Name', 'Ablauf', 'Tage', 'Empfehlung'))
+<h2>Datensicherung</h2>$(& $tbl $b @('Ampel', 'Computer', 'Pruefung', 'Wert', 'Empfehlung'))
+</body></html>
+"@
+    $hf = Join-Path $Path 'Ueberwachung.html'
+    [IO.File]::WriteAllText($hf, $html, (New-Object Text.UTF8Encoding($true)))
+    if ($Send) {
+        $lines = @("Updates: $(@($v | Where-Object Ampel -eq 'Rot').Count) P1 (aktiv ausgenutzt), $(@($v | Where-Object Ampel -eq 'Gelb').Count) P2",
+                   "Zertifikate: $(@($c | Where-Object Ampel -eq 'Rot').Count) abgelaufen/unter $((Get-DUMonitorSettings $cfg).CertWarnDays) Tagen, $(@($c | Where-Object Ampel -eq 'Gelb').Count) bald",
+                   "Datensicherung: $(@($b | Where-Object Ampel -eq 'Rot').Count) Rot, $(@($b | Where-Object Ampel -eq 'Gelb').Count) Gelb")
+        try { Send-DUMessage -Title 'DomainUpdate: Überwachung' -Lines $lines -Attachments @($hf) -Config $cfg } catch { Write-DULog "Versand: $($_.Exception.Message)" 'WARN' }
+    }
+    Get-Item -LiteralPath $Path
+}

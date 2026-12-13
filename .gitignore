@@ -1,0 +1,11 @@
+# Eigene Konfiguration und Daten nie veröffentlichen
+DomainUpdate/Config/DomainUpdate.config.psd1
+DomainUpdate/Config/migration.json
+DomainUpdate/Config/Backup/
+DomainUpdate/Config/Credentials/
+DomainUpdate/Cache/
+Cache/
+Reports/
+Logs/
+*.log
+*.bak

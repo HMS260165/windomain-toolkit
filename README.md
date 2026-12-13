@@ -1,0 +1,866 @@
+﻿# WinDomain Toolkit – Windows-Domäne aktualisieren, dokumentieren und prüfen
+
+**WinDomain Toolkit** ist eine kostenlose PowerShell-Sammlung mit grafischer Oberfläche für kleine und mittlere Windows-Domänen (Active Directory). Es verteilt von **einem zentralen Server** aus (Push) oder **standalone direkt auf einem einzelnen Client/Server** Windows-Updates und Third-Party-Software (winget, optional Chocolatey), priorisiert Updates nach Schwachstellen (CVE, CISA KEV, EPSS) und hilft bei der täglichen Verwaltung: Inventar und Netzwerkdokumentation, Netzwerkplan, Gruppenrichtlinien, Kennwortrichtlinie, Laufwerke, Benutzer und Gruppen, Drucker, AD- und Geräte-Hygiene, Windows LAPS, Sicherheitsvorlagen, Zertifikate, Datensicherung und ein monatlicher Sicherheitsbericht.
+
+Grundsätze: Jede Änderung zeigt vorher eine Vorschau, fragt nach (Standard: Nein) und legt eine Sicherung an. Alles ist optional. Für jede Aufgabe gibt es eine CMD-Startdatei (Doppelklick, fragt nach Administratorrechten).
+
+- **Download:** unter [Releases](https://github.com/HMS260165/windomain-toolkit/releases) das ZIP laden oder das Repository klonen, entpacken (z. B. nach `C:\DomainUpdate`), `Start-GUI.cmd` doppelklicken.
+- **Konfiguration:** beim ersten Start wird aus `DomainUpdate\Config\DomainUpdate.config.default.psd1` die eigene `DomainUpdate.config.psd1` erzeugt. Alle Namen, Domänen und IP-Adressen in dieser Anleitung (z. B. `contoso.local`, `SERVER01`, `PC01`, `192.168.1.x`) sind Beispiele.
+- **Technischer Name:** Modul, Ordner, Funktionen (`*-DU*`), geplante Aufgaben und GPOs heißen aus Kompatibilitätsgründen weiterhin `DomainUpdate`. Bestehende Installationen laufen nach einem Update unverändert weiter.
+- **Getestet** für Windows 11 und Windows Server 2025 mit Windows PowerShell 5.1. Benutzung auf eigene Verantwortung – bitte zuerst in einer Testumgebung ausprobieren.
+
+## Autor und Lizenz
+
+**Sachverständigenbüro Schulte** – Webseite: [itschulte.de](https://itschulte.de) – Kontakt: [info@itschulte.de](mailto:info@itschulte.de) – GitHub: [HMS260165](https://github.com/HMS260165)
+
+Lizenz: [MIT](LICENSE). Fehler und Wünsche gern als [Issue](https://github.com/HMS260165/windomain-toolkit/issues).
+
+## Technische Beschreibung
+
+PowerShell-Modul, das Windows-Updates und Third-Party-Software auf die Clients einer AD-Domäne verteilt. Ergebnis: Log, CSV-Dateien und ein HTML-Report pro Lauf, dazu ein Software-Inventar je Client (Grundlage für die Priorisierung nach CVE/KEV/EPSS).
+
+## Inhalt
+
+```
+DomainUpdate\
+├─ Start-GUI.cmd                     Doppelklick: GUI (Push auf Domänen-Clients) – der normale Einstieg
+├─ Start-GUI-Lokal.cmd               Doppelklick: GUI nur für diesen Computer
+├─ README.md
+├─ Updates\
+│  ├─ Scan-Lokal.cmd / Update-Lokal.cmd  diesen Computer prüfen / aktualisieren (ohne GUI, fragt nach Neustart, Standard: aus)
+│  ├─ Installation-Pruefen.cmd       Prüfen, ob auf Rechnern gerade installiert wird
+│  ├─ Update-Verlauf.cmd             Update-Verlauf eines Rechners anzeigen
+│  ├─ Update-Cache-Leeren.cmd        Reparatur: Windows-Update-Cache leeren
+│  ├─ Ring-Ausfuehren.cmd            Update-Ring (Pilot/Breite/Server) jetzt ausführen
+│  └─ Cache-Einrichten.cmd           Zentralen Download-Cache auf dem Server einrichten
+├─ Neustart\
+│  ├─ Neustart-Jetzt.cmd             Computer jetzt neu starten oder herunterfahren (mit Rückfrage aller Einstellungen)
+│  ├─ Neustart-Planen.cmd            Neustart/Herunterfahren planen: einmalig, täglich, wöchentlich (mit Rückfrage)
+│  ├─ Neustart-Anzeigen.cmd          Geplante Neustarts anzeigen / abbrechen
+│  ├─ Aufwecken.cmd                  Computer per Wake-on-LAN wecken
+│  └─ MAC-Tabelle.cmd                MAC-Tabelle anzeigen, CSV-Export/-Import, DHCP einlesen
+├─ Software\
+│  ├─ Software-Installieren.cmd      Software (winget) gezielt auf Computern installieren
+│  └─ Software-Deinstallieren.cmd    Software remote deinstallieren
+├─ Dokumentation\
+│  ├─ Netzwerk-Domaene-Doku.cmd      Netzwerk & Domäne (AD, Gateways, Netze, DHCP, DNS, CA, Scan) als HTML/PDF/CSV
+│  ├─ System-Details.cmd             Systemdetails (Hardware, OS, Platten, USB, Software) als HTML-Bericht
+│  ├─ System-Export.cmd              Systemdetails exportieren (HTML, PDF, CSV): einer, mehrere oder alle
+│  ├─ Sicherheitsampel.cmd           Sicherheitsampel, Lizenzen/Garantie und Ereignisprotokoll je Rechner (HTML/PDF/CSV)
+│  ├─ Netzwerk-Aenderungen.cmd       Änderungen im Netz anzeigen, Geräte freigeben, MAC-Herstellerliste laden
+│  ├─ Doku-Zeitplan.cmd              Dokumentation monatlich erstellen und per Mail senden (einrichten, testen, entfernen)
+│  └─ Compliance-Dashboard.cmd       Compliance-Ampel als HTML öffnen
+├─ Benutzer\
+│  ├─ Benutzer-Loeschen.cmd          Benutzer löschen (Prüfung, Sicherung, AD-Papierkorb, Basisordner)
+│  ├─ Inaktive-Konten.cmd           Inaktive Konten: Vorschlagsliste, deaktivieren nur namentlich mit Rückfrage
+│  ├─ Benutzer-Anlegen.cmd           Benutzer anlegen, auch als Kopie einer Vorlage, mit persönlichem Laufwerk
+│  ├─ Gruppen.cmd                    Gruppen anzeigen/anlegen/kopieren, Mitglieder pflegen, Gruppen übertragen
+│  └─ Persoenliche-Laufwerke.cmd     Freigabe Home$ / Umleitung$ einrichten, Basisordner anlegen, Ordnerumleitung
+├─ Geraete-Hygiene\  Geraete-Pruefung.cmd, Geraete-Korrektur.cmd, Temp-Leeren.cmd, LAPS-Einrichten.cmd, Netzwerkgeraete-Pruefung.cmd, Treiber-BIOS.cmd
+├─ Ueberwachung\    Ueberwachung.cmd (offene Updates nach KEV/EPSS, Zertifikate, Datensicherung), Freigaben-Pruefung.cmd, Sicherheitsbericht.cmd
+├─ AD-Hygiene\
+│  ├─ AD-Pruefung.cmd                AD-Prüfung mit Ampel + Bericht (ändert nichts)
+│  ├─ AD-Korrektur.cmd               Korrektur zu einem Prüfpunkt (Vorschau, Rückfrage, Sicherung)
+│  └─ AD-Skript.cmd                  fertiges PowerShell-Skript zu einem Prüfpunkt speichern und öffnen
+├─ Drucker\
+│  ├─ Drucker.cmd                    Drucker anzeigen/anlegen/entfernen, Treiber installieren, GPO-Zuweisung, Bericht
+│  ├─ Drucker-Hygiene.cmd            Druckerhygiene prüfen, letzte Prüfung, Bericht (ändert nichts)
+│  └─ Drucker-Korrektur.cmd          Korrektur zu einem Prüfpunkt (Vorschau, Rückfrage, Sicherung)
+├─ Richtlinien\
+│  ├─ GPO-Verwaltung.cmd             Gruppenrichtlinien anzeigen, Bericht, bearbeiten, anlegen, verknüpfen, sichern, wiederherstellen
+│  ├─ Kennwortrichtlinie.cmd         Kennwort-/Sperrrichtlinie prüfen (Microsoft/BSI/eigene Werte) und setzen, PSO für Admins
+│  ├─ Sicherheitsvorlagen.cmd        Defender, Microsoft 365 Apps, Edge, Chrome per GPO: prüfen, setzen, ADMX
+│  └─ Laufwerke.cmd                  Laufwerkszuordnungen: Bestand, ändern, anlegen, entfernen, Vorschläge, Bericht
+├─ Einrichtung\
+│  ├─ WinRM-GPO-Erstellen.cmd        GPO anlegen, die WinRM auf den Clients einschaltet
+│  ├─ WinRM-Aktivieren.cmd           WinRM sofort auf DIESEM Rechner einschalten (fragt nach Server-IP)
+│  ├─ WinRM-Diagnose.cmd             WinRM auf DIESEM Rechner prüfen
+│  ├─ RSAT-Installieren.cmd          RSAT-Verwaltungstools (DHCP, AD, GPO, DNS) installieren
+│  ├─ gMSA-Einrichten.cmd            Dienstkonto für automatische Läufe einrichten
+│  ├─ Skripte-Signieren.cmd          Skripte signieren (AllSigned)
+│  └─ Fremdrechner-Zulassen.cmd      AUF DEM SERVER: Rechner außerhalb der Domäne / per IP zulassen (TrustedHosts + Zugangsdaten)
+├─ Show-DomainUpdateGui.ps1          Grafische Oberfläche (WPF)
+├─ Start-DomainUpdate.ps1            Startskript (manuell oder als geplanter Task)
+├─ Tools\                            Hilfsskripte für WinRM; Rechner-Einrichten.cmd + .ps1 = Notfall-Einrichtung AM RECHNER (auf USB-Stick kopieren)
+└─ DomainUpdate\
+   ├─ DomainUpdate.psd1 / .psm1      Modul (läuft auf dem Update-Server)
+   ├─ Private\Worker.ps1             Wird auf jeden Client kopiert und dort als SYSTEM ausgeführt
+   ├─ Private\DomainDoc.ps1          Netzwerk- und Domänen-Dokumentation (Scan, SNMP, MAC-Hersteller)
+   ├─ Private\NetworkMap.ps1         Netzwerkplan (grafisch): Topologie, SVG für HTML/PDF, Ping-Status
+   ├─ Private\HygieneScripts.ps1     fertige Skripte (Schattenkopien, Sicherung, LAPS, …)
+   ├─ Private\Hygiene.ps1            AD-Hygiene: Prüfung mit Ampel, Korrekturen, Bericht
+   ├─ Private\Printers.ps1           Druckserver, Drucker, Treiber, Zuweisung per GPO, Druckerbericht
+   ├─ Private\Users.ps1              Benutzer, Gruppen, persönliche Laufwerke, Ordnerumleitung
+   ├─ Private\Policy.ps1             Gruppenrichtlinien, Kennwortrichtlinie, Laufwerkszuordnungen und Vorschläge
+   ├─ Private\Extras.ps1             Sicherheitsampel, Lizenzen/Garantie, Änderungserkennung, zeitgesteuerte Doku
+   ├─ Private\Install-DUClient.ps1   Installiert den Worker dauerhaft auf einem Client (WinRM oder GPO)
+   └─ Config\DomainUpdate.config.psd1  Alle Einstellungen (wird beim ersten Start aus DomainUpdate.config.default.psd1 angelegt)
+```
+
+**Update einer bestehenden Installation (ab v3.5.1):** ZIP einfach über den vorhandenen Ordner entpacken. Die Konfiguration ist nicht mehr im ZIP (nur noch die Vorlage `DomainUpdate.config.default.psd1`), eine vorhandene `DomainUpdate.config.psd1` wird also nie überschrieben. Beim ersten Start (GUI, CMD oder geplanter Task) läuft einmal je Version automatisch die Migration (`Invoke-DUMigration`):
+
+- Sicherung von `Config\*.psd1/*.json` nach `Config\Backup\<Zeit>_vor_<Version>\`
+- Konfiguration nur anlegen, wenn sie fehlt; neue Einstellungen gelten mit ihrem Standardwert aus der Vorlage, vorhandene Werte bleiben unverändert
+- alte Startdateien aus dem Hauptordner (vor v3.5.1) werden in die Sicherung verschoben (Verknüpfungen darauf neu anlegen)
+- geplante Tasks unter `\DomainUpdate\` werden auf fehlende Pfade geprüft
+- Daten bleiben, wo sie sind: Reports, Cache (MAC-Tabelle, Systemdetails, Domänen-Doku), Sperrliste, Verlauf, Worker auf den Clients
+- Protokoll: `Config\Backup\migration.log`, `Config\migration.json` und Protokollfenster der GUI (`[MIGR ]`)
+
+Hinweis: Wer in der eigenen Konfiguration `Reboot.Mode = 'IfRequired'` stehen hat, behält das für Ringe und Kommandozeile; in der GUI steht der Neustart trotzdem immer zuerst auf **None**.
+
+## So funktioniert es
+
+1. Zielrechner aus dem AD lesen (OU, nur Arbeitsstationen, aktive Konten, letzte Anmeldung ≤ 30 Tage).
+2. Parallel per TCP prüfen, ob WinRM (Port 5985) erreichbar ist.
+3. Per `Invoke-Command` (parallel, Standard 25 gleichzeitig) auf jeden Client: Worker-Skript nach `C:\ProgramData\DomainUpdate` kopieren und als **einmaligen geplanten Task unter SYSTEM** starten. Das ist nötig, weil die Windows-Update-API in einer WinRM-Sitzung Download und Installation verweigert. Der Task wird danach wieder entfernt.
+4. Der Worker erledigt lokal:
+   - **Windows Update** über die Windows-Update-API. Ist WSUS per GPO gesetzt, wird WSUS genutzt (Freigaben bleiben also gültig). Alternativ `MicrosoftUpdate` (inkl. Office/anderer MS-Produkte) oder `WindowsUpdate` direkt. Filter nach Kategorie, KB und Titel (Preview- und Funktionsupdates sind standardmäßig ausgeschlossen). Pro Update werden Schweregrad und **CVE-IDs** mitgeschrieben.
+   - **winget**: alle verfügbaren Upgrades aus der Quelle `winget` (mit Whitelist/Blacklist), dazu Push-Installation von Paketen aus `InstallIds`, die auf jedem Client vorhanden sein sollen.
+   - **Chocolatey** (optional), falls auf Clients vorhanden.
+   - **Software-Inventar** aus der Registry (Name, Version, Hersteller).
+5. Zentral: Neustart steuern (`None` / `IfRequired` / `Force`, mit Vorwarnung für angemeldete Benutzer per `shutdown /r /t`), Reports schreiben, optional per Mail versenden.
+
+## Voraussetzungen
+
+| Wo | Was |
+|---|---|
+| Update-Server | Windows PowerShell 5.1 oder PowerShell 7, RSAT-AD-PowerShell (`Install-WindowsFeature RSAT-AD-PowerShell`), Konto mit lokalen Adminrechten auf den Clients (z. B. eigene Gruppe „Client-Admins“ per GPO in lokale Administratoren) |
+| Clients | Windows 11 (Windows 10 geht auch), WinRM aktiviert (bei Windows 11 standardmäßig aus, daher per GPO, siehe unten), Firewall TCP 5985 vom Update-Server erlaubt |
+| Clients (winget) | App Installer / winget vorhanden (bei Windows 11 und aktuellen Windows 10 Standard). Fehlt winget, wird das im Report vermerkt, Windows-Updates laufen trotzdem |
+
+**WinRM per GPO aktivieren** (Computerkonfiguration):
+- *Richtlinien › Administrative Vorlagen › Windows-Komponenten › Windows-Remoteverwaltung › WinRM-Dienst › „Remoteserververwaltung über WinRM zulassen“* → aktiviert, IPv4-Filter z. B. IP des Update-Servers
+- *Einstellungen › Systemsteuerung › Dienste › WinRM* → Start: Automatisch
+- *Windows Defender Firewall › Eingehende Regeln* → vordefinierte Regel „Windows-Remoteverwaltung (HTTP eingehend)“, Remote-IP auf den Update-Server beschränken
+
+## Schnellstart
+
+1. Ordner `DomainUpdate` auf den Update-Server kopieren, z. B. nach `C:\Tools\DomainUpdate`. Falls die Dateien aus dem Internet kommen: `Get-ChildItem C:\Tools\DomainUpdate -Recurse | Unblock-File`.
+2. `DomainUpdate\Config\DomainUpdate.config.psd1` anpassen, mindestens `Targets.SearchBase` und `Reporting.OutputPath`.
+3. Erst nur prüfen, mit einer Pilot-OU:
+   ```powershell
+   cd C:\Tools\DomainUpdate
+   .\Start-DomainUpdate.ps1 -SearchBase 'OU=Pilot,OU=Clients,DC=firma,DC=local' -ScanOnly
+   ```
+4. Report ansehen (`<OutputPath>\<Datum-Uhrzeit>\Report.html`), dann installieren:
+   ```powershell
+   .\Start-DomainUpdate.ps1 -SearchBase 'OU=Pilot,OU=Clients,DC=firma,DC=local'
+   ```
+5. Einzelne Rechner ohne Neustart:
+   ```powershell
+   .\Start-DomainUpdate.ps1 -ComputerName PC001,PC002 -RebootMode None
+   ```
+
+Direkt mit dem Modul:
+```powershell
+Import-Module C:\Tools\DomainUpdate\DomainUpdate\DomainUpdate.psd1
+Get-DUTargetComputer -SearchBase 'OU=Clients,DC=firma,DC=local' | Format-Table
+Invoke-DomainUpdate -SearchBase 'OU=Clients,DC=firma,DC=local' -SkipWindowsUpdate   # nur Third-Party
+Invoke-DomainUpdate -WhatIf                                                          # entspricht -ScanOnly
+```
+
+## Standalone auf einem einzelnen Client oder Server
+
+Am einfachsten per Doppelklick auf `Start-GUI-Lokal.cmd` (mit Oberfläche) oder `Updates\Scan-Lokal.cmd` / `Updates\Update-Lokal.cmd` (ohne). Alle CMD-Dateien fragen selbst nach Adminrechten und umgehen die Execution Policy nur für diesen Aufruf.
+
+Ohne AD, ohne WinRM, ohne Update-Server: Ordner auf den Rechner kopieren und als Administrator starten.
+
+```powershell
+# mit Oberfläche (fragt per UAC nach Adminrechten)
+powershell.exe -ExecutionPolicy Bypass -File C:\Tools\DomainUpdate\Show-DomainUpdateGui.ps1 -Local
+
+# ohne Oberfläche
+.\Start-DomainUpdate.ps1 -Local -ScanOnly     # nur prüfen
+.\Start-DomainUpdate.ps1 -Local -RebootMode None
+```
+
+Intern läuft derselbe Worker als SYSTEM-Task, nur eben lokal. Reports landen wie gewohnt unter `Reporting.OutputPath`. Auch im Push-Modus wird der eigene Rechner automatisch lokal bearbeitet, wenn er in der Liste steht. Funktioniert auf Windows 11 und Windows Server 2025 (winget ist auf Server 2025 mit dabei; fehlt es, laufen die Windows-Updates trotzdem).
+
+## WinRM auf den Clients einschalten
+
+Bei Windows 11 ist WinRM ab Werk **aus**. Dann meldet das Tool „Rechner antwortet, Port 5985 geschlossen“ oder „Zeitüberschreitung (Firewall …)“. **Erreichbarkeit prüfen** zeigt den Grund je Client in der Spalte *Ergebnis* und zählt die Gründe im Log zusammen.
+
+Direkt in der GUI (Menü *Einrichtung › WinRM*):
+
+| Button | Was passiert | Wann |
+|---|---|---|
+| **GPO für OU anlegen** | Legt die GPO „DomainUpdate - WinRM fuer Update-Server“ an (oder aktualisiert sie) und verknüpft sie mit der oben gewählten OU: Dienst WinRM automatisch, Listener an, Firewall TCP 5985 **nur von den eingetragenen Server-IPs** | Dauerhafte Lösung für alle Clients, **ohne jeden Client anzufassen**. Die GPO enthält zusätzlich eine einmalige „Sofortige Aufgabe“, die WinRM ohne Neustart einschaltet, sobald der Client die Richtlinie verarbeitet (automatisch alle 90–120 Minuten, sofort nach Neustart oder `gpupdate`). Braucht GPMC (`Install-WindowsFeature GPMC`) und Domänen-Admin. Kontrolle am Client: `gpresult /r /scope computer` |
+| **Auf gewählten sofort aktivieren** | Startet die Aktivierung per WMI/DCOM auf den angehakten Clients und prüft danach Port 5985 | Sofort, ohne Neustart. Klappt nur, wenn WMI/DCOM (RPC) vom Server aus erreichbar ist |
+| **Auf diesem Rechner** | Schaltet WinRM lokal ein | Standalone-Rechner oder Test |
+
+Das Feld **Erlaubte Server-IP(s)** ist mit den IPs dieses Servers vorbelegt.
+
+Per Skript: `Enable-DUWinRMGpo -TargetOU 'OU=Clients,…' -ManagementIP 192.168.1.10` und `Enable-DUWinRMRemote -ComputerName PC001,PC002`. Ohne GUI geht es mit `Einrichtung\WinRM-GPO-Erstellen.cmd`, und einzelne Clients schaltest du mit `Einrichtung\WinRM-Aktivieren.cmd` direkt am Gerät ein.
+
+Wenn WinRM gar nicht gewünscht ist, nutze den Weg **ohne WinRM** (Worker über Freigabe und GPO, siehe „Worker verteilen“, Weg B).
+
+## Server aktualisieren
+
+Oben rechts neben der OU wählst du **Nur Arbeitsstationen**, **Nur Server** oder **Arbeitsstationen + Server** und klickst dann auf **Clients laden**. Die Spalte *Rolle* zeigt Client, Server oder **DC** (Domänencontroller).
+
+- Server und DCs sind nach dem Laden **nicht vorausgewählt**. Hake sie bewusst einzeln an.
+- Server werden **nie automatisch neu gestartet**, sondern nur als „Neustart nötig“ gemeldet. Wer das will, setzt das Häkchen **auch Server** neben „Neustart“ (bzw. `-RebootServers` / `Reboot.Servers = $true`).
+- Vor der Installation zeigt die Rückfrage, welche Server betroffen sind.
+- Windows Server 2025 hat WinRM ab Werk an, die GPO ist dafür nicht nötig. Fehlt winget auf einem Server, laufen die Windows-Updates trotzdem, und der Status bleibt „Erfolgreich“.
+- Den Update-Server selbst bearbeitet das Tool lokal ohne WinRM (**Dieser Computer**).
+
+Per Skript: `Invoke-DomainUpdate -ComputerName SRV01 -ScanOnly` oder `Get-DUTargetComputer -Type Servers`. Standard für die AD-Abfrage ist `Targets.Type` in der Konfiguration.
+
+## Auswahl: was wird wo installiert?
+
+1. Im Tab **1. Clients** die Rechner anhaken und **Scannen (was fehlt?)** klicken. Es wird nichts installiert.
+2. Die GUI wechselt in den Tab **2. Ausstehende Updates – Auswahl**. Dort steht jede fehlende Windows-Update-KB und jedes winget-Paket je Computer, mit Version alt/neu, Schweregrad und CVEs.
+3. Auswählen:
+   - Häkchen in der Spalte **Inst.** je Zeile,
+   - **Filter** (z. B. `KB5099999`, `Firefox` oder einen Computernamen) plus **Alle anhaken** / **Keine**, um ein Update auf allen Clients oder alles auf einem Client zu wählen,
+   - **Nur Sicherheit / Kritisch**, **Markierte an/aus** für mehrere markierte Zeilen.
+4. **Auswahl installieren**: Jeder Computer installiert genau die für ihn angehakten Einträge. Das Ergebnis erscheint je Zeile in der Spalte **Ergebnis**.
+
+Per Skript geht das mit `Invoke-DomainUpdate -Selection @{ 'PC001' = @{ WindowsUpdate = @('<Update-Titel>'); Winget = @('7zip.7zip') } }`.
+
+## Worker verteilen
+
+Normalerweise kopiert jeder Push-Lauf den Worker kurz auf den Client. Zusätzlich kann der Worker **dauerhaft** auf den Clients installiert werden. Er läuft dann per geplantem Task selbstständig (Standard: mittwochs 12:00 plus bis zu 60 Minuten Zufallsverzögerung, einstellbar unter `Deployment.Schedule`), auch wenn der Server aus ist oder WinRM fehlt.
+
+**Weg A – per WinRM aus der GUI oder dem Skript**
+- GUI, Tab 1, Zeile **Worker**: **Verteilen / aktualisieren**, **Status abfragen**, **Entfernen**. Die Spalte *Worker* zeigt Version, nächsten Lauf und letztes Ergebnis.
+- Skript: `Install-DUWorker -SearchBase 'OU=Clients,…'`, `Get-DUWorkerStatus …`, `Uninstall-DUWorker …`
+- Ist der Worker schon aktuell (gleiche Version und Einstellungen), wird nichts verändert. `-Force` erzwingt die Neuinstallation.
+
+**Weg B – ohne WinRM per Freigabe und GPO**
+1. Freigabe anlegen, z. B. `\\SRV01\DomainUpdate$` mit den Unterordnern `Client` (Domänencomputer: Lesen) und `Results` (Domänencomputer: Ändern). In der Konfiguration `Deployment.PackageShare` und `Deployment.ResultShare` eintragen.
+2. GUI **Paket auf Freigabe** oder `Publish-DUWorkerPackage` legt Worker, Einstellungen und `Install-DUClient.cmd` in `Client` ab.
+3. GPO für die Client-OU: *Computerkonfiguration › Richtlinien › Windows-Einstellungen › Skripts › Starten* → `\\SRV01\DomainUpdate$\Client\Install-DUClient.cmd`. Alternativ eine GPO-Aufgabe (Einstellungen › Geplante Aufgaben, „Sofortige Aufgabe“, Konto SYSTEM).
+4. Die Clients installieren beim Start den Worker, aktualisieren ihn, sobald eine neue Version auf der Freigabe liegt, und legen ihre Ergebnisse als `<Computer>.json` in `Results` ab.
+5. GUI **Ergebnisse von Freigabe** oder `Import-DUResult` erstellt daraus den Report. Clients ohne Ergebnis in den letzten 14 Tagen erscheinen als *Stale/Veraltet*.
+
+Neue Version ausrollen: Paket neu veröffentlichen (Weg B) oder **Verteilen / aktualisieren** klicken (Weg A).
+
+## Grafische Oberfläche (ab v3.0)
+
+Start per Doppelklick auf `Start-GUI.cmd` (Push) bzw. `Start-GUI-Lokal.cmd` (nur dieser Computer). Die blaue Leiste zeigt den Ablauf: **① Computer laden → ② Scannen → ③ Auswahl installieren → ④ Status prüfen**.
+
+**Tabs**
+
+| Tab | Inhalt |
+|---|---|
+| ① Computer | OU + Art (Arbeitsstationen / Server / beide) → **Laden**. Tabelle mit Status, Fortschritt, Aktivität, Neustart-Termin, Worker. Unten: Auswahl, Umfang (WU / winget), Neustart-Optionen und **Scannen** / **Alles installieren** / **Abbrechen** |
+| ② Ausstehende Updates | Nach dem Scan: alles, was fehlt, mit **Priorität** (P1–P4), EPSS, KEV-Hinweis. Filtern, gruppieren, anhaken, **③ Auswahl installieren**. „Markierte sperren …“ sperrt Updates zentral |
+| ④ Status je System / Software | Übersicht je Software/KB oder je Computer |
+| Automatik | Update-Ringe, Zeitpläne, Test der Benachrichtigung |
+| Compliance | Ampel je Computer (Tage seit vollständig aktuell, offene P1), Dashboard als HTML |
+| Verlauf & Sperren | Update-Verlauf der angehakten Computer, markiertes KB deinstallieren oder sperren, Liste der zentral gesperrten Updates |
+
+**Menü** (alles, was man seltener braucht): *Datei* (Konfiguration, Reports), *Computer* (hinzufügen, Erreichbarkeit, „Läuft gerade eine Installation?“), *Neustart* (planen / anzeigen / abbrechen), *Wartung* (Verlauf, Cache leeren, sperren, deinstallieren), *Verteilung* (Worker, Freigabe, WinRM), *Schwachstellen* (KEV aktualisieren, Erklärung P1–P4), *Sicherheit* (gMSA, Signierung, WinRM HTTPS).
+
+**Rechtsklick** auf die Computerliste: die häufigsten Aktionen für die angehakten Computer. „Markierte Zeilen anhaken“ hakt genau die mit der Maus markierten Zeilen an.
+
+Der Bereich zwischen Tabelle und Log lässt sich mit der Maus verschieben.
+
+## Priorisierung nach Schwachstellen (optional)
+
+Nach jedem Scan gleicht das Tool die CVEs der Windows-Updates mit dem **CISA-KEV-Katalog** (aktiv ausgenutzte Lücken) und **FIRST EPSS** (Wahrscheinlichkeit einer Ausnutzung in den nächsten 30 Tagen) ab:
+
+| Priorität | Regel |
+|---|---|
+| **P1 Sofort** | schließt eine Lücke aus dem KEV-Katalog |
+| **P2 Hoch** | EPSS ≥ 10 %, MSRC „Critical“ oder Third-Party-Produkt mit aktiv ausgenutzten Lücken in den letzten 12 Monaten (Namensabgleich, Heuristik) |
+| **P3 Mittel** | MSRC „Important“ oder EPSS ≥ 1 % |
+| **P4 Niedrig** | alles andere |
+
+Im Tab ② filtern („P1 + P2“) oder mit **Nur P1 + P2** anhaken. Report und `Details.csv` enthalten Priorität, KEV, EPSS. Der Update-Server braucht dafür Internet zu `www.cisa.gov` und `api.first.org` (Proxy: `Vulnerability.Proxy`). Abschalten: `Vulnerability.Enabled = $false`.
+
+## Update-Steuerung und Reparatur
+
+| Funktion | GUI | PowerShell / CMD |
+|---|---|---|
+| Update/Paket zentral sperren (wird nirgends mehr installiert, auch nicht vom geplanten Worker nach erneutem Verteilen) | Tab ② „Markierte sperren“, Verlauf-Tab, Menü *Updates und Software* | `Block-DUUpdate -Id KB5034441 -Reason '…'`, `Unblock-DUUpdate`, `Get-DUBlockedUpdate`. Gespeichert in `Config\Blocked.json` |
+| Update deinstallieren (wusa, ersatzweise DISM, ohne Neustart; optional gleich sperren) | Verlauf-Tab „Markiertes deinstallieren“, Menü *Updates und Software* | `Uninstall-DUUpdate -ComputerName PC1 -KB KB5048667 -AlsoBlock` |
+| Update-Verlauf je Computer (Windows Update + von DomainUpdate installierte Pakete) | Verlauf-Tab | `Get-DUUpdateHistory -ComputerName PC1`, `Updates\Update-Verlauf.cmd` |
+| Reparatur: Update-Cache leeren (Dienste stoppen, SoftwareDistribution + catroot2 umbenennen) | Menü *Updates und Software* | `Reset-DUUpdateCache -ComputerName PC1`, `Updates\Update-Cache-Leeren.cmd` |
+
+Hinweis: Kumulative Windows-11-Updates (LCU) lassen sich oft nicht per wusa entfernen. Das Tool versucht dann DISM und meldet sonst, dass es nur über *Einstellungen › Update-Verlauf* geht.
+
+## Zeitgesteuert (z. B. jeden Mittwoch 12:00)
+
+```powershell
+$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\Tools\DomainUpdate\Start-DomainUpdate.ps1'
+$t = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Wednesday -At 12:00
+Register-ScheduledTask -TaskName 'DomainUpdate' -Action $a -Trigger $t -User 'FIRMA\svc-domainupdate' -Password (Read-Host 'Passwort') -RunLevel Highest
+```
+Besser als ein Konto mit Passwort ist ein **gMSA**, das per GPO lokaler Admin auf den Clients ist.
+
+## Zentraler Download-Cache (Standard, ohne WSUS)
+
+**Ablauf:** Nach jedem Scan (und vor „Alles installieren“ bzw. Ringen per kurzem Vorab-Scan) lädt der Update-Server alles, was die Clients brauchen, **einmal** in den Cache:
+
+- **Windows-Updates:** genau die Microsoft-Download-Adressen, die der Windows-Update-Dienst des Clients beim Scan nennt. Bei der Installation legt der Worker die Dateien aus der Freigabe in den Windows-Update-Cache des Clients (`CopyToCache`). Windows prüft Signatur und Hash wie bei einem normalen Download.
+- **winget-Pakete:** `winget download` auf dem Server (prüft die SHA256-Prüfsumme). Der Client prüft die Prüfsumme noch einmal und installiert still (MSI, WiX, Burn, NSIS, Inno, EXE mit Schaltern aus dem Manifest).
+- **Fallback:** Fehlt eine Datei, ist die Freigabe nicht erreichbar, passt die Prüfsumme nicht oder klappt die Installation aus dem Cache nicht, lädt der Client selbst aus dem Internet wie bisher. Report, `Details.csv` (Spalte `Source`) und Tab ② („· aus Cache“) zeigen, woher jedes Update kam.
+
+**Einrichtung:** passiert beim ersten Scan automatisch (Ordner `C:\DomainUpdate\Cache\Content`, Freigabe `\\<Server>\DomainUpdateCache$`, Lesen für Domänencomputer, Schreiben nur für Admins). Von Hand: Menü *Cache › Server-Cache einrichten* bzw. `Updates\Cache-Einrichten.cmd` / `Initialize-DUCache`. Abschalten: Häkchen **über Server-Cache** im Tab ① bzw. `Cache.Enabled = $false`. Dateien, die 60 Tage nicht gebraucht wurden, löscht das Tool (`KeepDays`).
+
+**Grenzen:** Manche Windows-11-Updates (vor allem kumulative Updates, die als Express-/UUP-Pakete kommen) nennen beim Scan keine vollständigen Download-Adressen. Diese laden die Clients weiter selbst. Microsoft-Store- und ZIP-/portable winget-Pakete ebenso. Der geplante Worker (ohne Push) nutzt den Cache nur für Dateien, die schon dort liegen.
+
+**Alternativen, bewertet:**
+
+| Weg | Bewertung |
+|---|---|
+| **Eigener Cache (umgesetzt)** | Keine Zusatzsoftware, deckt Windows Update **und** winget ab, eingebauter Fallback. Lücke: Express-/UUP-Inhalte |
+| **Übermittlungsoptimierung (Peer-to-Peer im LAN)** | Per GPO *Download-Modus 1 (LAN)*: Clients teilen bereits geladene Updates untereinander, auch Express-/UUP-Inhalte. Kostenlos, ergänzt den eigenen Cache gut. **Empfehlung: zusätzlich einschalten** |
+| **Microsoft Connected Cache (für Unternehmen)** | Transparenter Cache für alle Microsoft-Inhalte inkl. UUP, Fallback automatisch. Braucht aber eine Registrierung im Azure-Portal und auf Windows Server WSL2. Lohnt sich bei vielen Clients oder schmaler Leitung |
+| **WSUS** | Von Microsoft abgekündigt (keine Weiterentwicklung), deckt winget nicht ab. Nicht empfohlen |
+
+## Automatik: Update-Ringe mit Wartungsfenster (optional)
+
+Ringe stehen in der Konfiguration unter `Rings.List`. Vorbelegt (an dein Netz angepasst, bitte prüfen):
+
+| Ring | Ziel | Zeitplan | Bedingung |
+|---|---|---|---|
+| Pilot | `WSCLIENT` | Mittwoch 12:00, Neustart 18:00 | – |
+| Breite | OU `Computer` | Freitag 12:00, Neustart 18:00, mit Wake-on-LAN | Pilot lief in den letzten 7 Tagen, mindestens 2 Tage her, höchstens 20 % Fehler |
+| Server | `SRV-DB01`, `SRV-WEB01` (aus) | Samstag 22:00, Fenster 21:00–05:00 | Breite erfolgreich, max. 10 % Fehler |
+
+Je Ring: `Computers` **oder** `SearchBase` + `Type`, `Days`, `Time`, `Window` (z. B. `'22:00-05:00'`; außerhalb passiert nichts), `RebootMode`, `RebootAt`, `RebootServers`, `WakeOnLan`, `RequireRing`, `DelayDays`, `MaxFailedPercent`, `RequireWithinDays`, `Enabled`.
+
+GUI-Tab **Automatik**: Übersicht (letzter Lauf, Ergebnis, nächster Termin), **Markierten Ring jetzt ausführen**, **Zeitpläne einrichten …** (fragt nach gMSA-Konto oder Benutzer/Kennwort und legt je Ring den Task `\DomainUpdate\DomainUpdate-Ring-<Name>` an), **Zeitpläne entfernen**. Ohne GUI: `Updates\Ring-Ausfuehren.cmd`, `Start-DomainUpdate.ps1 -Ring Pilot`, `Register-DURingSchedule -Credential (Get-Credential)`.
+
+Das Konto des Tasks braucht Adminrechte auf den Zielen (WinRM). SYSTEM reicht dafür nicht.
+
+## Benachrichtigung per Teams oder Mail (optional)
+
+Konfiguration `Notify`: `Enabled = $true`, dazu
+
+- **Teams:** im Kanal *Workflows › „Beim Empfang einer Webhookanforderung in einem Kanal posten“* anlegen und die URL bei `TeamsWebhook` eintragen. Nach jedem Lauf kommt eine Karte mit Zählern, Problemrechnern und offenen P1-Updates.
+- **Mail:** `Mail = $true` plus `Reporting.SmtpServer`, `SmtpPort`, `SmtpUseSsl`, `MailFrom`, `MailTo`. Der HTML-Report hängt an.
+- `OnlyOnProblems` meldet nur bei Fehlern/Offline/Beschäftigt, `IncludeScans` meldet auch Scans.
+
+Prüfen: Tab **Automatik › Benachrichtigung testen**.
+
+## Wake-on-LAN (optional)
+
+Häkchen **Ausgeschaltete wecken (WoL)** im Tab ① (oder `WakeOnLan.Enabled = $true`, bzw. je Ring `WakeOnLan = $true`): Nicht erreichbare Computer bekommen ein Magic Packet, das Tool wartet bis zu `WaitSeconds` und nimmt die aufgewachten mit. Menü *Computer › Angehakte aufwecken* oder `Neustart\Aufwecken.cmd` weckt sofort.
+
+Die MAC-Adressen merkt sich das Tool bei jedem Lauf (Worker ab 3.1, also einmal **Worker verteilen** bzw. einmal scannen). Alternativ `WakeOnLan.DhcpServer` setzen. Mit `ShutdownAfter = $true` werden geweckte Rechner ohne angemeldeten Benutzer nach dem Update wieder heruntergefahren. Voraussetzung: WoL im BIOS/UEFI und an der Netzwerkkarte aktiv. Über Subnetzgrenzen hinweg muss der Router gerichtete Broadcasts erlauben (`ExtraBroadcast`).
+
+## Status je System und je Software (Tab ④)
+
+Im Tab **3. Status je System / Software** gibt es zwei Ansichten, umschaltbar oben links:
+
+- **je Software / Update:** eine Zeile je KB bzw. winget-Paket mit der Anzahl Rechner, davon ausstehend / läuft / installiert / Fehler, und den Namen der Rechner, auf denen es noch fehlt oder fehlgeschlagen ist. Grün = überall installiert, rot = mindestens ein Fehler.
+- **je System:** eine Zeile je Computer mit denselben Zählern, den noch offenen bzw. fehlerhaften Updates, Status und Neustart-Termin.
+
+Grundlage ist der letzte Scan plus die Ergebnisse der Installationen danach. Die Ansicht aktualisiert sich während eines Laufs. Im Tab 2 lässt sich die Liste zusätzlich **nach Computer** oder **nach Software gruppieren**. Der HTML-Report enthält die Tabelle „Je Software / Update“, dazu `BySoftware.csv`.
+
+## Neustart und Herunterfahren – sofort oder geplant (auch Server, auch ohne Updates)
+
+**Sofort:** Menü *Computer › Neustart / Herunterfahren › Angehakte jetzt neu starten / herunterfahren* (auch im Rechtsklickmenü und im Detailfenster) bzw. `Neustart\Neustart-Jetzt.cmd`. Abgefragt wird die Vorwarnung in Minuten (0 = sofort); danach zeigt eine Rückfrage **alle Einstellungen** (Aktion, Computer, Server dabei, Vorwarnung, Verhalten bei laufender Installation) – Standardknopf ist „Nein“. Das gilt auch für *Neustart planen*, die CMDs und die Neustart-Angaben beim Installieren.
+
+**Neustart nach Updates steht standardmäßig auf „aus“ (None)** – in der GUI, in `Updates\Update-Lokal.cmd`, in der Konfiguration (`Reboot.Mode = 'None'`) und bei den Ringen. „Nur wenn nötig“ (IfRequired) oder „immer“ (Force) muss bewusst gewählt werden. Läuft auf einem Rechner gerade eine Installation, wird er ausgelassen und im Protokoll gemeldet; mit `!` hinter der Zahl (z. B. `5!`) bzw. `-Force` trotzdem.
+
+**Geplant und wiederkehrend:** Neustart-Optionen unten im Tab ①: Datum (leer = heute bzw. morgen), Uhrzeit, Vorwarnung, „nur wenn nötig“, dazu **einmalig / täglich / wöchentlich** und **Neustart / Herunterfahren**. Wöchentlich gilt der Wochentag des gewählten Datums. Einmalige Termine laufen als Aufgabe `DomainUpdate-Reboot`, wiederkehrende als eigene Aufgabe `DomainUpdate-RebootRecurring` – beide können nebeneinander bestehen. Die Aktionen stehen im Menü *Neustart*.
+
+| Schaltfläche | Wirkung |
+|---|---|
+| **Planen** | Legt auf den angehakten Computern die SYSTEM-Aufgabe an. Zum Termin wird (bei „nur wenn nötig“ nur bei ausstehendem Neustart) mit Vorwarnung neu gestartet. Läuft zu dem Zeitpunkt noch eine Installation, wartet der Neustart bis zu 60 Minuten. Server sind erlaubt, die Abfrage warnt dann ausdrücklich. |
+| **Geplante anzeigen** | Spalte „Neustart“: Termin, Zustand (geplant / ausgeführt / abgelaufen), ob ein Neustart aussteht, letzter Start, angemeldeter Benutzer |
+| **Geplante abbrechen** | Entfernt einmalige und wiederkehrende Aufgaben und stoppt einen laufenden Countdown (`shutdown /a`). Nur den einmaligen: `Clear-DURebootSchedule -KeepRecurring` |
+| **erst zum Termin** | Scannen/Installieren starten nach dem Update nicht sofort neu, sondern legen den Termin an. Für Server gilt weiterhin das Häkchen „auch Server“. |
+
+Ohne GUI: `Neustart\Neustart-Planen.cmd`, `Neustart\Neustart-Anzeigen.cmd` bzw.
+
+```powershell
+Set-DURebootSchedule  -ComputerName SRV-DB01,SRV-WEB01 -At '13.12.2026 22:00' -WarnMinutes 5 -OnlyIfRequired
+Set-DURebootSchedule  -ComputerName WSCLIENT -At '03:00' -Repeat Weekly -DaysOfWeek Sunday     # jeden Sonntag 3 Uhr
+Set-DURebootSchedule  -ComputerName WSCLIENT -At '20:00' -Repeat Daily -Action Shutdown         # jeden Abend aus
+Restart-DUComputer    -ComputerName WSCLIENT -WarnMinutes 5
+Stop-DUComputer       -ComputerName WSCLIENT -WarnMinutes 0 -Force
+Get-DURebootSchedule  -ComputerName SRV-DB01,SRV-WEB01
+Clear-DURebootSchedule -ComputerName SRV-DB01
+Invoke-DomainUpdate -ComputerName DESKTOP10 -RebootMode IfRequired -RebootAt '22:00'
+```
+
+In der Konfiguration: `Reboot.At = '22:00'` (gilt auch für den geplanten Wochenlauf des Workers).
+
+## MAC-Tabelle (Aufwecken / Neustart)
+
+Menü *Computer › Aufwecken › MAC-Tabelle bearbeiten* bzw. `Neustart\MAC-Tabelle.cmd`. Die Tabelle (`Cache\mac.json` neben den Reports) füllt sich automatisch aus jedem Scan und jeder Systemdetail-Abfrage. Dazu:
+
+- **Manuell** eintragen oder ändern (direkt in der Tabelle, dann *Speichern*). Manuelle Einträge überschreibt kein Scan.
+- **Vom DHCP-Server einlesen** (Leases und Reservierungen). Reihenfolge: zuerst `netsh dhcp` (braucht keine RSAT-Tools), dann bei einem anderen DHCP-Server direkt dort per WinRM, bei DHCP auf diesem Server das DhcpServer-Modul (RSAT-DHCP wird dafür bei Bedarf ohne Neustart nachinstalliert). Die Tools installiert auch der Link im MAC-Fenster, Menü *Hilfe › RSAT-Tools installieren* (dieser Rechner oder angehakte Admin-Clients), `Einrichtung\RSAT-Installieren.cmd` bzw. `Install-DURsatTools` (Server: Install-WindowsFeature, Windows 11: Add-WindowsCapability).
+- **Per Netzwerk (ARP)** für die angehakten Computer: Name auflösen, anpingen, MAC aus der ARP-Tabelle des Servers. Ohne WinRM und ohne DHCP, aber nur für eingeschaltete Rechner im selben Subnetz.
+- **Von Angehakten abfragen** (schnelle Systemabfrage ohne Software-Inventar).
+- **CSV importieren / exportieren** (Spalten `ComputerName;Mac;IP;Prefix;Note`, Trennzeichen `;` oder `,`).
+- **Angehakte aufwecken** direkt aus der Tabelle.
+
+PowerShell: `Get-DUMacTable`, `Set-DUMacEntry -ComputerName PC01 -Mac 00-11-22-33-44-55 -IP 192.168.1.70`, `Remove-DUMacEntry`, `Import-DUMacTable`, `Export-DUMacTable`, `Update-DUMacTableFromDhcp`, `Update-DUMacTableFromNeighbor`.
+
+## Detailansicht eines Systems
+
+**Doppelklick** auf einen Computer (oder Rechtsklick › *Systemdetails anzeigen*) öffnet das Detailfenster. Es zeigt sofort den zuletzt gespeicherten Stand und fragt im Hintergrund live nach:
+
+- **Übersicht:** letzter Start und Laufzeit, Neustart ausstehend, letztes Update, letzter Hotfix, letzter DomainUpdate-Lauf, angemeldete Benutzer, Hersteller/Modell, **Seriennummer**, Mainboard, **BIOS** (Version, Datum, UEFI, Secure Boot), TPM, **OS-Version/Build**, Installationsdatum, CPU, RAM, Grafik, Monitore (mit Seriennummer), Drucker, Akku, Defender/Virenschutz, MAC-Adressen.
+- **Laufwerke:** alle Volumes mit **Füllstand als Balken** (gelb ab 75 %, rot ab 90 %), BitLocker; darunter die **Festplatten/SSDs** mit Typ (SSD/HDD), Bus (NVMe/SATA/USB), Zustand, Abnutzung, Temperatur, Betriebsstunden, Seriennummer.
+- **Hardware:** CPU-Details und RAM-Module je Steckplatz.
+- **USB & Geräte:** angeschlossene USB-Geräte (Tastatur, Maus, Sticks, Headsets, Drucker …).
+- **Netzwerk:** Adapter, MAC, IP, Gateway, DNS, DHCP.
+- **Software:** Software-Inventar mit Filter; markierte Programme direkt **deinstallieren** oder neue **installieren**.
+
+Schaltflächen: Aktualisieren, Neu starten, Herunterfahren, Aufwecken, Geplante Neustarts, HTML-Bericht, Update-Verlauf. Ist der Rechner aus, zeigt das Fenster den gespeicherten Stand (`Cache\Systems\<Name>.json`).
+
+Für viele Rechner auf einmal: *Computer › Systemdetails + Inventar der Angehakten erfassen*, danach *Computer › Systembericht (HTML)* oder *Software › Software-Inventar aller erfassten Computer* (Tabelle mit Filter und CSV-Export). PowerShell: `Get-DUSystemInfo`, `Get-DUSystemInfo -Cached`, `Export-DUSystemReport -Refresh -Open`.
+
+**Export:** Menü *Computer › Systemdetails exportieren* bzw. *Exportieren …* im Detailfenster oder `Dokumentation\System-Export.cmd`. Umfang: dieser Rechner, angehakte Rechner oder alle mit gespeicherten Daten. Formate: HTML-Bericht, PDF (aus dem HTML-Bericht über Microsoft Edge headless, ersatzweise Chrome; eine Seite je Rechner), CSV-Paket für Excel (`01_Uebersicht` mit einer Zeile je Rechner, dazu Laufwerke, Festplatten, RAM, USB, Netzwerk, Software mit Spalte Computer) und JSON. Optional vorher live abfragen. PowerShell: `Export-DUSystemData -All -Format Html,Pdf,Csv -Path D:\Inventar`.
+
+## Dokumentation Netzwerk & Domäne (ab v3.5)
+
+Reiter **Netzwerk & Domäne** in der GUI, Menü *Netzwerk › Netzwerk & Domäne …* oder `Dokumentation\Netzwerk-Domaene-Doku.cmd`. Auf einem Domänenmitglied (am besten DC oder Update-Server) als Domänen-Admin ausführen. **RSAT wird nicht benötigt** – gelesen wird per LDAP/.NET, `netsh dhcp` und WMI; vorhandene Module (DhcpServer, DnsServer) werden zusätzlich genutzt.
+
+Erfasst werden:
+
+- **Gesamtstruktur und Domäne:** Funktionsebenen, alle fünf **FSMO-Rollen**, Domänencontroller mit IP, Standort, GC; Standorte mit Subnetzen; Vertrauensstellungen; Schema-Version, AD-Papierkorb, LAPS
+- **Kennwortrichtlinie** (Standard + abweichende PSOs), Computer-Beitrittskontingent
+- **OU-Struktur** als Baum mit Anzahl Benutzer/Computer, verknüpften GPOs und blockierter Vererbung
+- **GPOs** mit Status und Verknüpfungen
+- **Benutzer** (aktiv/deaktiviert, letzte Anmeldung, > 90 Tage inaktiv, Kennwort läuft nie ab), **Gruppen** mit Mitgliedern, **privilegierte Gruppen** (Domänen-/Organisations-/Schema-Admins, Administratoren, Operatoren …)
+- **Computerkonten** mit Rolle (DC/Server/Client) und Betriebssystem
+- **DHCP:** autorisierte Server, Bereiche und Leases (zuerst `netsh`, dann Modul/WinRM)
+- **DNS:** Zonen (AD-integriert), Hosteinträge mit IP, Weiterleitungen
+- **Zertifikate:** Zertifizierungsstellen (Gültigkeit, Schlüssel, Signatur), Vorlagen (veröffentlicht ja/nein), Stammzertifizierungsstellen im AD
+- **Netze und Gateways:** alle bekannten Netze aus Netzwerkkarten, **AD-Standorten/Subnetzen**, **DHCP-Bereichen** und **Routen**, je Netz das **Gateway** (Standardgateway der Netzwerkkarte, DHCP-Option 3 „Router“, Next-Hop der Route). Gateways werden im Bericht eigens hervorgehoben (Kästen, rote Markierung in Grafik und Tabellen) und immer geprüft, auch ohne Ping-Antwort
+- **Netzwerkscan** (optional): standardmäßig **alle bekannten Netze** (max. /24 je Netz, größere Netze nur das erste /24 – dann mit `-Subnet` gezielt angeben); nur eigene Netze mit `-LocalNetworksOnly`, Ping, DNS-Name, MAC (ARP), offene Ports (22, 53, 80, 135, 443, 445, 3389, 5985, 9100 …) → Gerätetyp (DC, Server, Client, Drucker, Netzwerkgerät …) und Abgleich „im AD ja/nein“
+
+Ausgabe: HTML-Bericht mit **Topologie-Grafik** (Domäne → DCs mit FSMO → Server/CA/DHCP → Netze), Kennzahlen-Kacheln, OU-Baum und Balkendiagrammen, dazu PDF (Querformat), CSV-Paket mit 18 Tabellen (u. a. 15_Netzwerkgeraete mit Hersteller/Modell/Toner, 16_Netze, 17_Gateways, 18_Aenderungen) und JSON. Im Reiter: Kacheln, Ansicht je Tabelle mit Filter. **Weboberflächen** (Ports 80, 443, 8080, 8443, 8000, 4443, 10443) von Geräten und Gateways öffnen sich per Doppelklick oder Rechtsklick (*Weboberfläche öffnen*, *Alle Weboberflächen*, *IP kopieren*, *Als Computer übernehmen*); im HTML-Bericht stehen sie als Links in der Spalte „Weboberfläche“. Beim Export der Systemdetails kann die Domänen-Dokumentation mit einbezogen werden (Häkchen *Netzwerk & Domäne einbeziehen*, Unterordner `Netzwerk_Domaene`).
+
+```powershell
+Get-DUDomainDoc                                  # erfassen inkl. Netzwerkscan (Cache\Domain\domain.json)
+Get-DUDomainDoc -NoNetworkScan                   # nur AD/DHCP/DNS/CA
+Get-DUDomainDoc -Subnet 192.168.1.0/24,192.168.2.0/24   # nur diese Netze
+Get-DUDomainDoc -LocalNetworksOnly               # nur die Netze der eigenen Netzwerkkarten
+Export-DUDomainDoc -Format Html,Pdf,Csv -Open    # aus dem gespeicherten Stand
+Export-DUDomainDoc -Refresh -Path D:\Doku
+Invoke-DUNetworkScan -Subnet 192.168.1.0/24 | Format-Table
+Export-DUSystemData -All -IncludeDomain -Format Html,Pdf,Csv
+```
+
+Hinweis: Der Bericht enthält Benutzer- und Gruppenlisten – vertraulich ablegen.
+
+**Netzwerkscan ab v3.6:** zu jedem Gerät der **MAC-Hersteller** (IEEE-Liste, einmal laden: Menü *Netzwerk → MAC-Herstellerliste aktualisieren* bzw. `Update-DUOuiList`; zufällige/private MACs von Handys werden erkannt), die **offenen Dienste** mit Namen (RDP, SMB, Drucker 9100/IPP, SQL, SSH, VNC …) und per **SNMP** (v2c, Community `Network.SnmpCommunity`, Standard `public`) Modell, Seriennummer, Standort, Seitenzähler und **Toner-/Verbrauchsmaterial-Füllstände** von Druckern, Switches und NAS. Ansicht *Drucker (SNMP)* im Reiter, Tabelle im Bericht. SNMP abschalten: `Network = @{ Snmp = $false }`.
+
+**Änderungserkennung (ab v3.6):** Jeder Scan wird mit dem letzten verglichen und mit der Liste bekannter Geräte (`Cache\Domain\known-devices.json`). Gemeldet werden **neue unbekannte Geräte**, verschwundene Geräte, geänderte IP/Name und neu geöffnete oder geschlossene Dienste – im Bericht (Abschnitt *Änderungen seit dem letzten Scan*, CSV `18_Aenderungen`), im Reiter (Ansichten *Änderungen seit letztem Scan* und *Bekannte Geräte*) und im Verlauf `Cache\Domain\changes.csv`. Neue unbekannte Geräte werden per Teams/Mail gemeldet (`Network.NotifyChanges`, alle Änderungen: `Network.NotifyAllChanges = $true`). Der erste Scan ist der Ausgangsstand (alles bekannt, keine Meldung). Geräte freigeben: Rechtsklick *Gerät als bekannt freigeben* oder `Set-DUKnownDevice -Key 192.168.1.50 -Approved -Note 'Drucker Empfang'`.
+
+## Fernzugriff per Rechtsklick (ab v3.6)
+
+In der Computerliste (Rechtsklick → *Fernzugriff (markierte Zeile)*), im Reiter *Netzwerk & Domäne* und im Detailfenster (Knopf *Fernzugriff*): **Remotedesktop**, **Computerverwaltung**, **Dienste**, **Ereignisanzeige**, **Laufwerk C$** im Explorer, **PowerShell-Sitzung** (bei gespeicherten Zugangsdaten mit Kennwortabfrage für dieses Konto) und **Dauer-Ping**.
+
+## Sicherheitsampel, Lizenzen/Garantie und Ereignisprotokoll (ab v3.6)
+
+Wird zusammen mit den Systemdetails erfasst (*Systemdetails + Inventar erfassen*, Detailfenster *Aktualisieren* oder Menü *Prüfen und Überwachen → Sicherheitsampel der Angehakten neu erfassen*). Ältere gespeicherte Systemdetails haben diese Daten noch nicht – einmal neu erfassen.
+
+- **Rot**: BitLocker aus, Echtzeitschutz aus, Virensignaturen älter als 7 Tage, Firewall aus, Gastkonto aktiv, SMBv1 aktiv, UAC aus, offene P1-Updates (KEV), letztes Windows-Update älter als 60 Tage
+- **Gelb**: Secure Boot aus, kein TPM, Signaturen älter als 2 Tage, mehr als 3 lokale Administratoren, lokale Konten mit „Kennwort läuft nie ab“, Windows nicht aktiviert, Bluescreens, viele Fehlanmeldungen, offene Updates, letztes Update älter als 35 Tage
+- **Lizenzen**: Windows-Aktivierung, OEM-Key im BIOS, Office (auch Microsoft 365 Click-to-Run), Lizenzkanal; **Garantie**: Link zur Garantieabfrage des Herstellers mit Seriennummer (Dell, Lenovo direkt; HP, Fujitsu, Microsoft, Acer, Asus, Terra Startseite der Abfrage – eine automatische Abfrage gibt es nur mit Hersteller-API-Schlüssel)
+- **Ereignisse** (Standard 7 Tage, `Documentation.EventDays`): Systemfehler, Anwendungsfehler, Bluescreens, unerwartete Abschaltungen, Stromausfälle (Kernel-Power 41), fehlgeschlagene Anmeldungen (4625) mit den häufigsten Konten, häufigste Fehler mit Meldung
+
+Anzeige: Detailfenster Reiter *Sicherheit & Lizenzen* und *Ereignisse*, Menü *Prüfen und Überwachen → Sicherheitsampel …* (Tabelle aller Rechner, CSV-Export), Bericht `Dokumentation\Sicherheitsampel.cmd`.
+
+```powershell
+Get-DUSecurityStatus -All | Format-Table Computer, Ampel, Gruende -Wrap
+Get-DUSecurityStatus -ComputerName PC02 -Refresh
+Export-DUSecurityReport -All -Format Html,Pdf,Csv -Open
+```
+
+## Dokumentation zeitgesteuert per Mail (ab v3.6)
+
+Monatlich (Standard am 1. um 06:00) Netzwerk & Domäne inkl. Scan und Änderungen, Systemdetails aller Rechner und Sicherheitsampel erstellen und per Mail mit PDF im Anhang senden (zusätzlich Kurzmeldung an Teams, wenn `Notify.TeamsWebhook` gesetzt ist). Voraussetzung: `Reporting.SmtpServer` und `MailFrom` in der Konfiguration. Einrichten über `Dokumentation\Doku-Zeitplan.cmd` (auch *J = jetzt testen*) oder Menü *Computer → Dokumentation zeitgesteuert*. Der Task `\DomainUpdate\DomainUpdate-Dokumentation` läuft täglich und arbeitet nur am eingestellten Tag.
+
+```powershell
+Register-DUDocSchedule -DayOfMonth 1 -Time 06:00 -GmsaAccount 'CONTOSO\gmsa-update$' -MailTo it@firma.de
+Invoke-DUDocumentationRun -MailTo it@firma.de        # sofort
+Unregister-DUDocSchedule
+```
+
+## Gruppenrichtlinien, Kennwortrichtlinie und Laufwerke (ab v3.7)
+
+Menü **Richtlinien** in der GUI bzw. CMDs im Ordner `Richtlinien\`. Anzeigen geht ohne RSAT (AD und SYSVOL werden direkt gelesen), Ändern braucht die RSAT-Tools *Gruppenrichtlinienverwaltung* und *AD-Modul* (Hilfe → RSAT-Tools installieren). **Jede Änderung zeigt vorher eine Vorschau, fragt nach (Standard Nein) und sichert vorher** (Backup-GPO nach `Cache\GpoBackup\<Zeit>`, PSOs als JSON); Wiederherstellen über *GPO-Sicherungen / Wiederherstellen*.
+
+- **GPOs**: Liste mit Status, Verknüpfungen, Art der Einstellungen und Versionen; HTML-Bericht je GPO, Bearbeiten im Gruppenrichtlinien-Editor, neu anlegen, kopieren, verknüpfen, Verknüpfung entfernen/ausschalten/erzwingen, Benutzer-/Computerteil deaktivieren, löschen (Default-Richtlinien sind geschützt).
+- **Kennwortrichtlinie**: Prüfung der Domänenrichtlinie und aller PSOs mit Ampel gegen die **Microsoft Security Baseline** (14 Zeichen, Chronik 24, kein Ablaufzwang, Sperre nach 10 Fehlversuchen für 10 Minuten) oder eine **Orientierung am BSI IT-Grundschutz ORP.4** (12 Zeichen, kein Wechsel ohne Anlass; die konkreten Werte legt die Organisation selbst fest). Dazu: Konten mit „Kennwort läuft nie ab“, „Kennwort nicht erforderlich“, umkehrbarer Verschlüsselung, Alter des krbtgt- und Administrator-Kennworts, fehlende PSO für Admins, weitere GPOs mit Kennwortrichtlinie auf Domänenebene. *Empfehlung übernehmen* schreibt in die **Default Domain Policy** (nur dort wirkt die Domänen-Kennwortrichtlinie) und setzt die Werte sofort am Domänenobjekt. Bestehende Kennwörter bleiben gültig, die neue Länge gilt beim nächsten Wechsel.
+- **Kennwortrichtlinie – eigene Werte (ab v4.2)**: dritte Option **E = Eigene Werte**. Alle Werte (Länge, Komplexität, Chronik, max./min. Alter, Sperrschwelle, Sperrdauer, Zähler-Zurücksetzen) werden abgefragt, **vorbelegt mit den aktuellen Werten der Domäne**, zum Vergleich daneben Microsoft und BSI (Knöpfe „Microsoft-/BSI-Werte eintragen“). Danach Prüfung gegen die eigenen Werte, Übernahme nur nach Vorschau und Rückfrage. Länge über 14: DomainUpdate setzt zusätzlich „Grenzwerte für die minimale Kennwortlänge lockern“ (Microsoft KB 4557232). In der CMD: `Kennwortrichtlinie.cmd` → `E`; PowerShell: `$v = Read-DUPasswordPolicyValues; Test-DUPasswordPolicy -Values $v; Set-DUPasswordPolicy -Values $v -WhatIf`.
+- **Laufwerkszuordnungen (ab v4.2: zuerst der Bestand)**: zuerst werden **alle bestehenden** Zuordnungen angezeigt – aus den Gruppenrichtlinien-Einstellungen **jeder GPO** (mit Gruppe(n), Systemen, GPO und Verknüpfung) und aus Anmeldeskripten (NETLOGON sowie Anmelde-/Startskripte in GPOs). Dann: **Ändern** (Doppelklick/rechte Maustaste; in derselben GPO, derselbe Eintrag, alle übrigen Einstellungen bleiben erhalten, vorher Backup-GPO), **Entfernen**, **GPO im Editor öffnen**, **Skript öffnen** (Skript-Einträge werden im Skript geändert). **Neu** schlägt die GPO vor, die bereits Laufwerke enthält (sonst *DomainUpdate - Laufwerke*, wird bei Bedarf angelegt und verknüpft); doppelt belegte Buchstaben werden vorher gemeldet. Gefiltert per Sicherheitsgruppe, standardmäßig **nur auf Arbeitsplätzen**. PowerShell: `Set-DUDriveMap -GpoName … -Uid … -Path … -WhatIf`.
+- **Vorschläge**: liest die Freigaben aller Server mit Freigabe- und NTFS-Rechten und schlägt vor, welches Laufwerk für wen auf welchen Systemen sinnvoll ist (H: persönlich mit %USERNAME%, G: Firmendaten, P: gemeinsam, S: Scans, T: Austausch, Abteilungsfreigaben nur für die berechtigte Gruppe, Software/Backup/Profile **nicht** verbinden). Grundsatz: Laufwerke nur auf Arbeitsplätzen und Terminalservern, **auf Servern und DCs keine Laufwerke** (Zugriff per UNC). Jeder Vorschlag wird einzeln übernommen und bestätigt.
+- **Bericht**: *Richtlinienbericht* (HTML/PDF/CSV) mit Kennwortprüfung, PSOs, GPOs, Laufwerken und Vorschlägen.
+
+```powershell
+Get-DUGpo | Format-Table Name, Status, LinkedTo
+Test-DUPasswordPolicy -Profile Microsoft | Format-Table Einstellung, Ist, Empfehlung, Bewertung
+Set-DUPasswordPolicy -Profile Microsoft -WhatIf          # Vorschau
+New-DUPasswordPso -ForAdmins
+Get-DUDriveMap | Format-Table Letter, Path, Filters, Source
+Get-DUDriveSuggestion | Format-Table Letter, Path, Target, Systems, Reason -Wrap
+New-DUDriveMap -Letter G -Path '\\SERVER01\Daten' -Label 'Daten' -Group 'Domänen-Benutzer' -WhatIf
+Export-DUPolicyReport -Format Html,Pdf,Csv -Open
+```
+
+## Benutzer, Gruppen, persönliche Laufwerke und Ordnerumleitung (ab v3.8, optional)
+
+Menü **Benutzer** in der GUI bzw. Ordner `Benutzer\`. Anzeigen ohne RSAT, Ändern mit RSAT AD. Jede Änderung zeigt eine Vorschau, fragt nach (Standard Nein) und sichert vorher den Stand (`Cache\AdBackup`, JSON).
+
+- **Benutzer anlegen / kopieren**: Formular mit Vor-/Nachname, Anmeldename (automatisch nach `Users.LoginPattern`, Standard `vorname.nachname`, Umlaute werden ersetzt), Vorlage und OU. Eine Kopie übernimmt OU, Gruppen, Abteilung, Firma, Adresse, Anmeldeskript sowie Profil- und Basisordner mit dem neuen Namen. Das Startkennwort (16 Zeichen) wird erzeugt, **einmal angezeigt und in die Zwischenablage kopiert** – nicht gespeichert, nicht protokolliert; Wechsel bei der ersten Anmeldung.
+- **Weitere Aktionen**: Gruppen eines anderen Benutzers übernehmen (z. B. Nachfolger), zu Gruppen hinzufügen, aktivieren/deaktivieren, entsperren, Kennwort zurücksetzen, persönliches Laufwerk anlegen.
+- **Gruppen**: anlegen (global/lokal/universal), kopieren (mit oder ohne Mitglieder, Mitgliedschaften werden übernommen), Mitglieder hinzufügen/entfernen. Warnung bei privilegierten Gruppen.
+- **Persönliche Laufwerke**: *Freigabe für persönliche Laufwerke einrichten* legt Ordner und Freigabe `Home$` an – mit den von Microsoft empfohlenen Rechten (Admins/SYSTEM Vollzugriff, ERSTELLER-BESITZER auf Unterordner, Benutzer dürfen im Stamm nur ihren Ordner anlegen) und zugriffsbasierter Aufzählung (jeder sieht nur seinen Ordner). Die bisherigen Rechte des Ordners werden gesichert. Je Benutzer wird der Ordner angelegt (Benutzer: Ändern) und als Basisordner (z. B. H:) im Konto eingetragen. Stammpfad dauerhaft: `Users = @{ HomeRoot = '\\SERVER01\Home$' }`.
+- **Ordnerumleitung**: richtet Freigabe `Umleitung$` (gleiche Rechte) und die GPO *DomainUpdate - Ordnerumleitung* ein, verknüpft sie mit der Benutzer-OU und öffnet den Editor zusammen mit einer Schritt-für-Schritt-Anleitung (Stammpfad, Optionen). Die Auswahl der Ordner erfolgt im Editor, weil Microsoft das Dateiformat der Ordnerumleitung nicht vollständig dokumentiert – so bleibt es sicher. Vorhandene Ordnerumleitungen werden aus allen GPOs gelesen und angezeigt.
+
+```powershell
+New-DUUser -GivenName Anna -Surname Muster -Template m.mueller -WhatIf
+New-DUUser -GivenName Anna -Surname Muster -Template m.mueller -HomeRoot '\\SERVER01\Home$'
+Set-DUUser -SamAccountName anna.muster -ResetPassword
+New-DUGroup -Name GG-Einkauf -CopyFrom GG-Buchhaltung -CopyMembers $false
+Set-DUGroupMember -Group GG-Buchhaltung -Add anna.muster
+Copy-DUGroupMembership -From max.alt -To anna.muster -WhatIf
+New-DUUserShare -ComputerName SERVER01 -LocalPath D:\Home -ShareName 'Home$'
+New-DUFolderRedirection -ComputerName SERVER01 -LocalPath D:\Umleitung -LinkTo 'OU=Benutzer,DC=contoso,DC=local'
+Get-DUFolderRedirection
+```
+
+## Sicherheitsvorlagen per GPO: Defender, Microsoft 365 Apps, Edge, Chrome (ab v4.3, optional)
+
+Menü **Richtlinien › Sicherheitsvorlagen** bzw. `Richtlinien\Sicherheitsvorlagen.cmd`.
+
+- **Bestand zuerst:** Gelesen werden die Registrierungs-Richtlinien (Registry.pol, Computer- und Benutzerteil) **aller GPOs**. Je empfohlener Einstellung stehen Soll, Ist, die GPO, in der sie steht, eine Begründung und den **Herstellerlink** (Microsoft Learn bzw. Google), anklickbar. Ampel: grün = wie empfohlen, gelb = abweichend/widersprüchlich (mehrere GPOs), blau = nicht gesetzt.
+- **Ebenen:** *Basis* (unkritisch), *Empfohlen* (Microsoft Security Baseline bzw. Chrome Enterprise Security Guide), *Streng* (kann Benutzer einschränken, z. B. Erweiterungen sperren, Kennwortmanager aus).
+- **Inhalt:** Defender (Echtzeit-, Cloud-, PUA-, Netzwerkschutz, Cloud-Schutzstufe, ASR-Regeln: Standardregeln blockieren, übrige erst überwachen, bei *Streng* blockieren), Microsoft 365 Apps (Makros aus dem Internet blockieren, VBA-Warnungen, keine vertrauenswürdigen Netzwerkorte, geschützte Ansicht, automatische Updates), Edge (SmartScreen, Zertifikatfehler, Baseline-Einstellungen, Updates), Chrome (Safe Browsing, Downloads, Hintergrundmodus, Updates).
+- **Setzen:** markierte Einstellungen oder ein ganzes Produkt; vorgeschlagen wird die GPO, die schon Einstellungen des Produkts enthält, sonst *DomainUpdate - <Produkt>* (wird angelegt und mit der Domäne verknüpft). Vorschau, Rückfrage, Backup-GPO; Hinweis, wenn andere GPOs dieselbe Einstellung anders setzen. Benötigt RSAT Gruppenrichtlinienverwaltung (`Set-GPRegistryValue`).
+- **ADMX-Vorlagen:** Prüfung des Zentralspeichers mit Download-Links (Edge, Chrome, Office) und Kopieren aus einem entpackten Ordner (vorher Sicherung nach `Cache\AdmxBackup`).
+
+```powershell
+Test-DUGpoBaseline -Level Empfohlen | Format-Table Produkt, Einstellung, Status, Ist, Soll, GPO
+Set-DUGpoBaseline -Product Edge -Level Empfohlen -WhatIf
+Set-DUGpoBaseline -Product Defender -Id DEF01, DEF02, DEF04
+Test-DUAdmxStore
+```
+
+## Fernzugriff: RDP oder TeamViewer (ab v4.3)
+
+Im Fernzugriff-Menü (Computerliste, Netzwerkplan, Detailansicht) gibt es neben **Remotedesktop** die **TeamViewer-Sitzung**: Die TeamViewer-ID wird per WinRM vom Zielrechner gelesen und das lokale TeamViewer mit dieser ID gestartet. Ist kein TeamViewer installiert, wird RDP angeboten; fehlt TeamViewer auf dem Admin-Rechner, landet die ID in der Zwischenablage. PowerShell: `Get-DUTeamViewerId -ComputerName PC02`.
+
+## Ereignisse in den Systemdetails (ab v4.3.1)
+
+Reiter *Ereignisse*: die 20 häufigsten Fehler der letzten Tage mit **vollständigem Meldungstext** (früher nur die erste Zeile, z. B. bei NETLOGON 5719 oder Dienst-Fehlern 7000/7023 fehlte der eigentliche Grund). Doppelklick öffnet den ganzen Text zum Lesen und **Kopieren** sowie die Suche nach dieser Ereignis-ID auf Microsoft Learn. Gespeicherte Daten älterer Versionen enthalten nur den Anfang – einmal *Aktualisieren (live)*.
+
+## Geräte-Hygiene: Arbeitsstationen und Server (ab v4.4, optional)
+
+Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Geräte, sonst alle Computer aus dem AD) bzw. `Geraete-Hygiene\Geraete-Pruefung.cmd`. Die Prüfung ändert nichts; sie fragt die Geräte per WinRM ab. Jede Zeile hat Ampel, Empfehlung und einen **Link zur Herstelleranleitung** (Microsoft); Zeile anklicken zeigt alles unten im Detailbereich.
+
+- **Informationen**: System/Build, letzter Start, Starts und Herunterfahren/Neustarts (wer, womit), letzte Benutzeranmeldungen, lokale Administratoren.
+- **Betrieb**: unterstütztes Betriebssystem, ausstehender Neustart bzw. lange Laufzeit, freier Platz, Temp-Ordner (Größe, löschbarer Anteil), letztes Update, Zeitquelle.
+- **Schutz**: Microsoft Defender (Echtzeitschutz, Signaturalter, Manipulationsschutz) bzw. Fremd-Virenschutz, Firewall je Profil, BitLocker, Secure Boot/TPM, VBS/Credential Guard.
+- **Konten**: Windows LAPS (Kennwort im AD, Ablauf), weitere lokale Administratoren, eingebautes Administrator-Konto, Gastkonto.
+- **Härtung** (optional): SMBv1, WDigest, LSA-Schutz, PowerShell 2.0, LLMNR, Remotedesktop mit NLA.
+- **Protokolle / Auffälligkeiten** (Standard 14 Tage): unerwartete Neustarts, Bluescreens, Datenträgerfehler, gehäufte Fehlanmeldungen (Konto und Quelle), gelöschte Ereignisprotokolle, neu installierte Dienste, Defender-Funde und eine **Anomalie-Erkennung**: Fehler der letzten 24 Stunden gegenüber dem Tagesmittel davor sowie neu aufgetretene Fehlerquellen.
+
+**Korrekturen** (Rechtsklick → *Korrigieren …* bzw. `Geraete-Korrektur.cmd`): Temp-Ordner leeren (Dateien älter als 7 Tage, auch `Temp-Leeren.cmd`), Defender-Signaturen, Firewall an, SMBv1 aus, Gastkonto aus, WDigest aus, NLA an, Zeit über Domäne; als **Härtung** gekennzeichnet: PowerShell 2.0 aus, LSA-Schutz, LLMNR aus. Immer Vorschau, Rückfrage (Standard Nein) und vorher Sicherung der alten Werte (`Cache\AdBackup\<Zeit>\Geraete_<Korrektur>.json`); **rückgängig** mit *Rückgängig machen …* bzw. `Restore-DUDeviceHealthFix -Path`. Das Tool startet nie selbst neu. Bericht (HTML/PDF/CSV) über das Menü oder `Export-DUDeviceHealthReport`.
+
+**Lokales Admin-Konto WS_Admin**: Empfohlen ist **Windows LAPS** (Menü *Sicherheit → WS_Admin per Windows LAPS einrichten* bzw. `LAPS-Einrichten.cmd`). Das Tool erweitert auf Wunsch einmalig das AD-Schema (nicht rückgängig zu machen, Schema-Admins), gibt den Computern der gewählten OUs das Recht, ihr Kennwort ins AD zu schreiben, und legt die GPO *DomainUpdate - LAPS* an (Sicherung im AD verschlüsselt, Wechsel alle 30 Tage, 16 Zeichen, nach Benutzung neu setzen und abmelden). Auf Windows 11 24H2 und Server 2025 legt Windows das Konto **WS_Admin selbst an** und verwaltet es (automatische Kontoverwaltung). Kennwort anzeigen bzw. sofort neu setzen: *LAPS: Stand / Kennwort anzeigen* – Kennwörter werden nie protokolliert. Ohne LAPS gibt es als Notlösung *lokales Konto WS_Admin anlegen* (eigenes Zufallskennwort je Gerät, nur einmal angezeigt, nicht gespeichert).
+
+Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
+
+## Neu in v5.0: WinDomain Toolkit
+
+- Neuer Name **WinDomain Toolkit**, veröffentlicht unter MIT-Lizenz auf GitHub. Intern (Modul, Ordner `C:\DomainUpdate`, Aufgaben, GPOs, Konfiguration) bleibt alles beim Alten – ein Update ersetzt nur die Programmdateien, die eigene Konfiguration bleibt.
+- *Hilfe › Über WinDomain Toolkit …* zeigt Version, Autor, Kontakt und Links.
+- Alle Beispiele in Anleitung und Hilfetexten verwenden neutrale Namen (`contoso.local`, `SERVER01`, `PC01`, `192.168.1.x`).
+
+## Menüs ab v4.9 – nach Themen und Aufgaben
+
+| Menü | Inhalt | CMD-Ordner |
+|---|---|---|
+| Datei | Konfiguration, Reports, Beenden | – |
+| Computer | hinzufügen, Erreichbarkeit, Neustart/Herunterfahren, Aufwecken (WoL), Systemdetails und Inventar | `Neustart\`, `Dokumentation\` |
+| Updates und Software | offene Updates nach Dringlichkeit (KEV/EPSS), Verlauf, sperren/deinstallieren, Reparatur, Software, Treiber/BIOS, KEV-Katalog | `Updates\`, `Software\` |
+| Benutzer | Benutzer und Gruppen (auch löschen), inaktive Konten, persönliche Laufwerke, Ordnerumleitung | `Benutzer\` |
+| Richtlinien | GPOs, Kennwort, Laufwerke, Druckerzuweisungen, Sicherheitsvorlagen, GPO-Sicherungen | `Richtlinien\` |
+| Drucker | verwalten, Bericht, Druckerhygiene | `Drucker\` |
+| Netzwerk | Netzwerkplan, Netzwerk & Domäne erfassen/Doku, Netzwerkgeräte und Fernwartung, MAC-Herstellerliste | `Dokumentation\`, `Geraete-Hygiene\Netzwerkgeraete-Pruefung.cmd` |
+| Prüfen und Überwachen | Active Directory, Arbeitsstationen und Server, Sicherheitsampel, Freigaben, Zertifikate, Datensicherung, Monatsbericht | `AD-Hygiene\`, `Geraete-Hygiene\`, `Ueberwachung\` |
+| Sicherheit | LAPS (WS_Admin), gMSA, Skripte signieren, WinRM über HTTPS | `Einrichtung\`, `Geraete-Hygiene\LAPS-Einrichten.cmd` |
+| Einrichtung | Worker, WinRM, Server-Cache, RSAT, Rechner außerhalb der Domäne, Notfall-Einrichtung | `Einrichtung\`, `Tools\` |
+| Hilfe | Anleitung, „Wo finde ich was?“ | – |
+
+Die CMD-Ordner bleiben bewusst unverändert: Verknüpfungen und geplante Aufgaben, die auf sie zeigen, funktionieren weiter, und beim Entpacken eines Updates entstehen keine doppelten Ordner. Die Funktionen sind dieselben wie vorher, nur übersichtlicher einsortiert (Untermenüs).
+
+## Korrektur v4.8.2: Zertifikatsprüfung – woher die Systeme kommen
+
+Das Zertifikatsfenster prüft automatisch: **alle aktiven Server aus dem AD** (Computerzertifikate per WinRM), **alle Geräte mit HTTPS-Weboberfläche aus dem letzten Netzwerkscan** (Netzwerk & Domäne – keine Netzwerkgeräte-Prüfung mehr nötig) und die Adressen aus **Monitoring.Urls**. Monitoring.Urls ist im Fenster sichtbar und über *Adressen (Monitoring.Urls) …* bearbeitbar (bzw. `Ueberwachung.cmd`, Option A): Es wird nur diese eine Zeile der Konfiguration geändert, vorher Sicherung nach `Config\Backup\`, danach Prüfung, ob die Datei gültig ist (`Set-DUMonitorUrl`, allgemein `Set-DUConfigValue`). Übersichtszeilen zeigen je Quelle, was geprüft wurde bzw. warum nicht (z. B. Server nicht erreichbar, noch kein Netzwerkscan, alle gültig und ausgeblendet).
+
+## Korrektur v4.8.1: Netzwerkplan – „bekannt“ bleibt jetzt erhalten, Gruppen
+
+- **Fehler behoben:** Unter Windows PowerShell 5.1 wurde die Liste der bekannten Geräte (`Cache\Domain\known-devices.json`) falsch gelesen. Dadurch gingen Freigaben verloren, und beim nächsten Scan erschienen alle Geräte wieder als „neu/unbekannt“. Die Liste wird beim ersten Start automatisch bereinigt (Sicherung `known-devices.<Zeit>.bak`), vorhandene Freigaben und Notizen bleiben erhalten. Ein freigegebenes Gerät ist sofort grün, nicht erst nach dem nächsten Scan.
+- **Gruppen:** Server/DCs (auch iDRAC/iLO), Arbeitsplätze, Drucker (u. a. Kyocera, Brother, HP, Canon, Ricoh – auch am Namen wie KM…/BRN… erkannt), Switches/Router/Firewall (z. B. TP-Link TL-SG…), WLAN-Access-Points (z. B. EAP…, UniFi), NAS/Speicher, Sonstige. Neue und unbekannte Geräte bleiben in ihrer Gruppe und tragen ein Warnsymbol; *nur neue/unbekannte* filtert sie.
+
+## Neu in v4.8: Inaktive Konten, Freigaben-Rechte, monatlicher Sicherheitsbericht
+
+**Inaktive Konten – nur Vorschlag** (Menü *Benutzer → Inaktive Konten* bzw. `Benutzer\Inaktive-Konten.cmd`, `Get-DUInactiveAccount`): Benutzer und Computer ohne Anmeldung seit `AdHealth.StaleDays` (Standard 90 Tage; bei Computern zählt auch der automatische Kennwortwechsel). **DomainUpdate deaktiviert nie selbstständig.** Die Liste zeigt je Konto *Deaktivieren* oder *Prüfen* (Dienst-/System-/SPN-Konten wie SM_*, spfarm, Admin-Konten, Cluster-Objekte, Server). Eingebaute Konten (Administrator, Gast, krbtgt), kritische Systemobjekte und Domänencontroller erscheinen gar nicht. Deaktiviert wird nur, was Sie markieren, nach Rückfrage (bei *Prüfen*-Konten eine zweite), mit Sicherung, Vermerk in der Beschreibung und optional Verschieben nach `AdHealth.DisabledOu`. *Von DomainUpdate deaktivierte anzeigen* → *reaktivieren* (auf Wunsch zurück in die alte OU). Auch die AD-Hygiene (K1/K2) öffnet jetzt diese Liste statt pauschal zu deaktivieren.
+
+**Freigaben-Rechte** (Menü *Prüfen und Überwachen → Freigaben-Rechte* bzw. `Ueberwachung\Freigaben-Pruefung.cmd`, `Get-DUShareAccess`): alle Server per WinRM, Freigabe- und NTFS-Rechte am Stamm jeder Freigabe zusammen (= wirksames Recht). Rot = *Jeder*, *Anonym* oder *Gäste* können ändern/löschen; Gelb = alle Domänenbenutzer können ändern/löschen oder breite Gruppen haben Vollzugriff; Info = Freigaberecht *Jeder: Vollzugriff*, zugriffsbasierte Aufzählung aus. SYSVOL/NETLOGON und „Ordner anlegen“ am Basisordner-Stamm gelten als in Ordnung. Nur lesen – je Fund ein **fertiges Skript** (sichert zuerst die Rechte mit `icacls /save`, Änderungen auskommentiert zum Anpassen). Gewollte Austausch-Freigaben: `AdHealth.ShareExclude`.
+
+**Monatlicher Sicherheitsbericht** (Menü *Prüfen und Überwachen* bzw. `Ueberwachung\Sicherheitsbericht.cmd`, `Export-DUMonthlySecurityReport`): Zusammenfassung Rot/Gelb je Bereich und alle Auffälligkeiten mit Empfehlung und Link – AD-Hygiene, inaktive Konten, Freigaben, offene Updates (KEV/EPSS), Zertifikate, Datensicherung, Sicherheitsampel der Rechner sowie die letzten Geräte-, Drucker- und Netzwerkgeräte-Prüfungen. HTML + CSV, mit `-Send` per Mail/Teams. *Automatisch per Mail einrichten* legt die geplante Aufgabe `\DomainUpdate\DomainUpdate-Sicherheitsbericht` an (Tag im Monat, Uhrzeit, Empfänger, gMSA oder Konto; `Register-DUSecurityReportSchedule`, entfernen mit `Unregister-DUSecurityReportSchedule`). Der Bericht ändert nichts.
+
+## Neu in v4.7: Überwachung – Updates nach Dringlichkeit, Zertifikate, Datensicherung
+
+Menü **Prüfen und Überwachen** (offene Updates nach Dringlichkeit: **Updates und Software**) bzw. `Ueberwachung\Ueberwachung.cmd`. Alles nur lesen, nichts wird geändert.
+
+**Offene Updates nach Dringlichkeit** (`Get-DUVulnOverview`): baut auf der Priorisierung P1–P4 auf (seit v3.0). Ausgewertet wird der letzte Scan-/Installationslauf je Computer (Details.csv der letzten 30 Tage), nur noch offene Updates und Pakete, zusammengefasst je Update mit Anzahl und Namen der betroffenen Computer, KEV-Nummern, **CISA-Frist** (überschrittene Fristen markiert), höchstem EPSS-Wert und CVEs. Im Fenster: Beschreibung bei Microsoft bzw. im KEV-Katalog öffnen, CVE in der NVD öffnen, **betroffene Computer in der Hauptliste anhaken** (danach wie gewohnt installieren).
+
+**Ablaufende Zertifikate** (`Get-DUCertificateHealth`): Computerzertifikate aller Server per WinRM (Speicher *Eigene Zertifikate*, *Remotedesktop*, *Webhosting*), Zertifikate der Weboberflächen aus der letzten Netzwerkgeräte-Prüfung und zusätzliche HTTPS-Adressen aus `Monitoring.Urls` (z. B. Mailserver, Portal). Rot = abgelaufen oder < 30 Tage, Gelb = < 60 Tage; ist für denselben Namen schon ein neueres Zertifikat da, steht das alte nur als Info. Zertifikate einer Zertifizierungsstelle werden besonders markiert (Link Microsoft Learn: Erneuern der Stammzertifizierungsstelle).
+
+**Datensicherung** (`Get-DUBackupHealth`) je Server: **Windows Server-Sicherung** (Get-WBSummary: letzte erfolgreiche Sicherung, Ergebnis, Versionen, nächster Lauf), **Veeam** (Agent und Backup & Replication über das Ereignis 190 „Auftrag beendet“), andere bekannte Sicherungsprogramme (Acronis, Backup Exec, Arcserve, …: nur erkannt) und **Schattenkopien** je Laufwerk. Rot = letzte erfolgreiche Sicherung älter als 26 Stunden, letzter Lauf fehlgeschlagen oder gar keine Sicherung erkannt. Links: Microsoft Learn (WindowsServerBackup, Schattenkopien) bzw. Veeam-Hilfe.
+
+**Bericht** (`Export-DUMonitorReport`): alle drei Prüfungen als HTML und CSV, mit `-Send` per Mail/Teams (Einstellungen `Reporting`/`Notify`), mit `-OnlyIssues` nur Auffälligkeiten. Täglich automatisch z. B. per Aufgabenplanung (als Konto mit Rechten auf den Servern bzw. gMSA):
+```
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Import-Module 'C:\DomainUpdate\DomainUpdate\DomainUpdate.psd1'; Export-DUMonitorReport -OnlyIssues -Send"
+```
+
+Einstellungen im Abschnitt `Monitoring` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Warntage für Zertifikate, zusätzliche Webadressen, Höchstalter der Sicherung und der Schattenkopien, ausgewertete Tage.
+
+## Neu in v4.6.1: Benutzer löschen
+
+Im Fenster **Benutzer** gibt es *Löschen …* (Rechtsklick oder Knopf) bzw. `Benutzer\Benutzer-Loeschen.cmd`:
+- **Eingebaute Konten** (Administrator, Gast, krbtgt, kritische Systemobjekte) werden **nie** gelöscht.
+- **Warnung** bei System-/Dienstkonten (SM_*, Exchange, SharePoint, SBS, Konten mit SPN), Admin-Gruppen, Anmeldung in den letzten 30 Tagen und noch aktiven Konten – diese nur nach extra Bestätigung.
+- Vorher **Sicherung aller Attribute und Gruppen** (`Cache\AdBackup\<Zeit>\UserDelete_<Name>.json`).
+- **AD-Papierkorb**: Ist er aus, bietet DomainUpdate an, ihn zu aktivieren (Microsoft-Empfehlung, nicht rückgängig zu machen). Mit Papierkorb: *Gelöschte wiederherstellen …* holt das Konto mit SID, Gruppen und Attributen zurück (`Restore-DUDeletedUser`).
+- **Basisordner**: unverändert lassen oder archivieren (umbenennen in `<Name>_geloescht_<Datum>`); löschen nur in `Benutzer-Loeschen.cmd` bzw. mit `Remove-DUUser -HomeFolder Delete` (nur wenn der Ordner wie der Anmeldename heißt).
+
+## Netzwerkgeräte, Fernwartungskarten, Treiber und BIOS (ab v4.6, optional)
+
+Menü **Netzwerk → Netzwerkgeräte und Fernwartung prüfen** bzw. `Geraete-Hygiene\Netzwerkgeraete-Pruefung.cmd`. Geprüft werden die Geräte aus der letzten Netzwerkdokumentation (oder ein neuer Scan) ohne Windows-PCs und Drucker: Switches, Router, Firewalls, Access Points, NAS und Fernwartungskarten (**iDRAC, iLO, XClarity, Supermicro-BMC**). Erkennung **ohne Anmeldung**: SNMP nur lesen, Startseite der Weboberfläche, Redfish-Dienststamm (`/redfish/v1/`), bei iLO zusätzlich `xmldata`.
+
+| Id | Prüfung |
+|---|---|
+| N00/N01 | Hersteller, Modell, Firmware-Stand mit Link zur Firmware-Seite des Herstellers |
+| N02 | aktiv ausgenutzte Lücken des Herstellers (CISA KEV, 24 Monate): **Rot**, wenn sie zum Produkt passen, sonst Gelb; Link zur CVE-Suche (NVD) für das Modell |
+| N03 | unsichere Verwaltung: Telnet, FTP, Weboberfläche nur per HTTP, SNMP-Community „public“ |
+| N04 | Standard-Zugangsdaten laut Hersteller – **nur als Hinweis, werden nie ausprobiert** |
+| N05 | Fernwartungskarte im selben Netz wie Arbeitsstationen (eigenes Verwaltungs-VLAN empfohlen) |
+| N06 | Zertifikat der Weboberfläche: abgelaufen, läuft bald ab, selbstsigniert |
+
+*Firmware der Fernwartungskarte auslesen …* (Redfish, mit einem Konto der Karte; Kennwort wird nicht gespeichert) zeigt alle Firmware-Stände des Servers: BIOS, iDRAC/iLO, RAID, Netzwerkkarten, Netzteile. Firmware einspielen über die Weboberfläche der Karte bzw. das Herstellerwerkzeug (Link) – das Tool spielt keine Netzwerk-Firmware selbst ein.
+
+**Treiber und BIOS** (Menü *Updates und Software → Treiber und BIOS* bzw. `Treiber-BIOS.cmd`): Treiber ohne Microsoft-Treiber mit Alter, BIOS-Stand, Link zur Treiberseite des Herstellers. Auf Dell-Geräten mit **Dell Command | Update**: neue Treiber/BIOS suchen (ändert nichts) und optional installieren (ohne Neustart, Rückfrage).
+
+Einstellungen im Abschnitt `NetDeviceHealth` der Konfiguration (optional).
+
+## Druckerhygiene (ab v4.5, optional)
+
+Menü **Drucker → Druckerhygiene prüfen** bzw. `Drucker\Drucker-Hygiene.cmd`. Die Prüfung ändert nichts: Druckserver per WinRM, Netzwerkdrucker per SNMP v2c (nur lesen, Community aus `Network.SnmpCommunity`) und kurzem Verbindungstest auf Telnet/FTP/HTTP/HTTPS. Jede Zeile hat Ampel, Empfehlung, Link zur Microsoft-Anleitung und – wo der Hersteller erkannt wird – den Link zur **Treiber-/Firmware-Seite des Herstellers** (HP, Brother, Kyocera, Canon, Ricoh, Lexmark, Xerox, Konica Minolta, Epson).
+
+| Id | Prüfung |
+|---|---|
+| S01–S05 | Server: Spooler auf Domänencontroller, Point and Print (KB5005652), Druckprotokoll an?, ungenutzte Treiber, Hinweis Windows-geschützter Druckmodus |
+| P01 | klare Benennung: keine Leer-/Sonderzeichen/Umlaute, Freigabename = Druckername, keine „(Kopie 1)“ – mit **Namensvorschlag** *Standort-Modell* |
+| P02 | Standort und Kommentar gepflegt (Knopf *Standort/Kommentar setzen …*) |
+| P03 | freigegeben und/oder im AD veröffentlicht |
+| P04 | **zuletzt genutzt** (Druckprotokoll, Ereignis 307; nur Druckername, Zeit, Anzahl) – Hinweis ab 90 Tagen ohne Auftrag |
+| P05 | Treiber: Typ 3/4, paketfähig, Alter |
+| P06 | Firmware-Stand (SNMP) mit Link zur aktuellen Firmware beim Hersteller |
+| P07 | bekannte, aktiv ausgenutzte Lücken für Drucker des Herstellers (CISA KEV) und Link zur CVE-Suche (NVD) für das Modell |
+| P08 | Anschluss: WSD statt Standard-TCP/IP, LPR, SNMP-Community „public“ |
+| P09 | Netzwerkdienste am Drucker (Telnet, FTP, nur HTTP); Standard-Kennwort der Weboberfläche nur als **Hinweis** – wird **nie ausprobiert** |
+| P10–P12 | Status/hängende Aufträge, Verbrauchsmaterial, doppelte Warteschlangen für dasselbe Gerät |
+
+**Korrekturen** (Rechtsklick → *Korrigieren …* bzw. `Drucker-Korrektur.cmd`): im AD veröffentlichen, Druckprotokoll einschalten, alte Aufträge löschen, Point and Print absichern, ungenutzte Treiber entfernen; als Härtung: Spooler auf dem DC deaktivieren (nur ohne freigegebene Drucker). Umbenennen macht das Tool bewusst nicht automatisch (UNC-Pfade und Zuweisungen ändern sich) – der Namensvorschlag steht im Detailbereich. Immer Vorschau, Rückfrage (Standard Nein), Sicherung `Cache\AdBackup\<Zeit>\Drucker_<Korrektur>.json`, rückgängig mit *Rückgängig machen …* bzw. `Restore-DUPrinterHealthFix -Path`. Bericht: `Export-DUPrinterHealthReport`.
+
+Einstellungen im Abschnitt `PrinterHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte).
+
+## Korrektur v4.5.1
+
+- **Druckerhygiene ohne eingetragenen Druckserver**: Ist `Printers.Servers` nicht gesetzt und kein Drucker im AD veröffentlicht, sucht DomainUpdate jetzt alle aktiven Server im AD per WinRM nach freigegebenen Druckern (`Find-DUPrintServer`) und zeigt den Vorschlag zur Bestätigung an (änderbar, mehrere mit Komma). Gilt auch für *Drucker verwalten* und die Zuweisungen. Dauerhaft: `Printers = @{ Servers = @('SERVER01') }` in der Konfiguration.
+
+## Neu in v4.5
+
+- **Druckerhygiene** (siehe oben).
+- **Knopfleisten** in allen Dialogen brechen um, wenn das Fenster zu schmal ist (kein abgeschnittener Knopf mehr); Kennwortdialog breiter.
+
+## Neu in v4.4: Sicherheitsvorlagen als Vorschlag, Kennwortrichtlinie, Tabellen
+
+- **Sicherheitsvorlagen**: Die Liste ist kompakt (Erläuterung und Herstellerlink im Detailbereich unten). *Vorschlag anzeigen und setzen …* öffnet vor dem Setzen eine Vorschlagsliste: jede Einstellung mit Erläuterung, Haken je Zeile, Knöpfe *Alle / Keine / Nur markierte*, **Wert und Ziel-GPO je Zeile änderbar** (eigene Werte werden geprüft). Danach Zusammenfassung und Rückfrage, vorher Backup-GPO. Konsole: `Sicherheitsvorlagen.cmd` → *V* geht die Einstellungen einzeln durch (J/N/eigener Wert).
+- **Kennwortrichtlinie, eigene Werte**: eigener Knopf **„In Richtlinie setzen …“** (Vorschau, Rückfrage, Sicherung); *Nur prüfen* ändert nichts.
+- **Tabellen**: Text bricht nur noch an Leerzeichen um, reine Links stehen einzeilig (… am Ende, voller Link im Tooltip) – keine riesigen Zeilen mehr.
+- Menü **AD-Hygiene** heißt jetzt **Hygiene** (AD und Geräte).
+
+## Korrektur v4.3.4
+
+- Sicherheitsvorlagen per GPO: Liste blieb leer („Das Argument für den Parameter Product kann nicht überprüft werden“). Ohne Produktauswahl wurde unter Windows PowerShell 5.1 ein leerer Wert weitergereicht; jetzt werden alle Produkte geprüft.
+
+## Korrektur v4.3.3
+
+- Gruppenrichtlinien-Liste: Einlesen der GPOs komplett neu und mit einfachsten PowerShell-5.1-Mitteln aufgebaut. Eine einzelne fehlerhafte GPO leert die Liste nicht mehr, sie erscheint mit *Lesefehler* im Status. Verknüpfungen an der Domäne selbst werden jetzt als „contoso.local (Domäne)“ angezeigt.
+- Fehler im Protokoll zeigen jetzt zusätzlich die Aufrufkette (*Stelle:*) und die eigentliche Ursache.
+
+## Korrektur v4.3.2
+
+- **Gruppenrichtlinien-Liste blieb leer** („Die Argumenttypen stimmen nicht überein“): Die GPO-Versionsnummer wurde mit einem Bit-Schiebe-Operator auf einer 64-Bit-Zahl zerlegt, was Windows PowerShell 5.1 ablehnt. Jetzt rein rechnerisch; gleiche Stelle auch bei Druckertreiber-Versionen und SNMP (Netzwerkscan) bereinigt.
+- Fehler beim Laden einer Liste stehen jetzt mit Fenstername und Fundstelle (Datei:Zeile) im Protokoll.
+
+## Darstellung (ab v4.2)
+
+In allen Tabellen werden lange Texte **in die nächste Zeile umgebrochen** statt abgeschnitten; die Zeile wird entsprechend höher. Links (z. B. Microsoft Learn) sind **blau unterstrichen und per Klick zu öffnen**.
+
+**Netzwerkplan (ab v4.2.1):** Das Fenster öffnet sich passend zur Bildschirmgröße, der Plan wird beim Öffnen und bei jeder Größenänderung **eingepasst** (Spalten je Netz brechen nach verfügbarer Breite um, notfalls wird bis 55 % verkleinert). Zoom mit **Strg + Mausrad** oder den Knöpfen − / + / 100 %; *Einpassen* stellt die automatische Anpassung wieder her.
+
+## Startprobleme
+
+Startet die GUI nicht, steht der Grund in **GUI-Startfehler.log** im Programmordner; zusätzlich erscheint eine Fehlermeldung (statt eines kurz aufblitzenden Fensters).
+
+## Netzwerkplan (ab v4.1)
+
+Menü **Netzwerk > Netzwerkplan (grafisch)** bzw. Knopf *Netzwerkplan* auf der Registerkarte *Netzwerk & Domäne*. Grundlage ist die letzte Erfassung mit Netzwerkscan.
+
+- Oben das Internet, darunter die Gateways, darunter je Netz ein Kasten mit Spalten: **Server/DCs, Arbeitsplätze, Drucker, Switches/APs/Netzwerk, Sonstige, Neu/unbekannt**.
+- Punkt je Gerät: grün erreichbar, orange neu seit dem letzten Scan, rot unbekannt (nicht freigegeben, nicht im AD), grau nicht mehr erreichbar. *Erreichbarkeit jetzt prüfen* pingt alle Geräte live.
+- **Klick**: Systemdetails (Rechner im AD) bzw. Weboberfläche (Drucker, Switches, Gateways …). **Rechte Maustaste**: Fernzugriff (RDP, C$, PowerShell, Dienste, Ereignisanzeige, Dauer-Ping), Weboberfläche, IP kopieren, Gerät als bekannt freigeben.
+- Suche und Filter *nur neue/unbekannte*; *Als HTML/PDF speichern* (A3 quer). Der Plan ist außerdem Teil der Dokumentation Netzwerk & Domäne.
+
+```powershell
+Export-DUNetworkMap -Format Html,Pdf -Open
+```
+
+## AD-Hygiene und Best Practices (ab v4.0, optional)
+
+Menü **Prüfen und Überwachen → Active Directory** bzw. `AD-Hygiene\AD-Pruefung.cmd` und `AD-Hygiene\AD-Korrektur.cmd`. Die Prüfung ändert nichts; sie liest das AD (ohne RSAT) und fragt DCs und aktive Server per WinRM ab. Ergebnis als Ampel (Rot = dringend, Gelb = empfohlen, Info) mit Empfehlung und betroffenen Objekten, auf Wunsch als Bericht (HTML/PDF/CSV).
+
+| Bereich | Prüfungen | automatische Korrektur (optional) |
+|---|---|---|
+| Zeit | Zeitquelle PDC-Emulator (externer NTP), übrige Systeme NT5DS, Abweichung | PDC auf NTP-Server (AdHealth.NtpServers), übrige auf Domänenhierarchie |
+| Sicherung | Alter der letzten AD-Sicherung (Systemstatus), Sicherungssoftware auf DCs, Schattenkopien, AD-Papierkorb, Tombstone-Lebensdauer | AD-Papierkorb aktivieren (nicht umkehrbar) |
+| Konten | inaktive Benutzer/Computer (AdHealth.StaleDays), unsichere Kontoeinstellungen (kein Kennwort nötig, umkehrbar, DES, ohne Vorauthentifizierung), Gastkonto, Administratorkonto | deaktivieren (nicht löschen), Einstellungen bereinigen, Gast deaktivieren |
+| Privilegierte Konten | Domänen-/Organisations-/Schema-Admins, Operatoren-Gruppen, Admins mit SPN, verwaiste adminCount, Protected Users, krbtgt-Kennwortalter, uneingeschränkte Delegierung, MachineAccountQuota, Prä-Windows-2000-Zugriff, LAPS-Abdeckung | Protected Users, krbtgt zurücksetzen (je Lauf einmal, 2. frühestens nach 10 h), MachineAccountQuota = 0 |
+| Protokolle | SMBv1, SMB-Signierung, LDAP-Signierung/Channel Binding, NTLM-Ebene, Druckwarteschlange auf DCs | SMBv1 aus, Signierung erzwingen, LDAP-Signierung, NTLMv2 only, Spooler auf DCs aus |
+| Domänencontroller | Anzahl DCs, Replikation (repadmin), dcdiag, SYSVOL per DFSR, Funktionsebenen, freier Speicher, FSMO-Rollen, Standardort neuer Computer | – (nur Empfehlungen) |
+| DNS | Alterung/Aufräumen | Aufräumen auf einem DC (7 Tage) + Alterung der AD-Zonen |
+
+In der Liste zeigt ein Symbol den Status (rotes Kreuz = dringend, Warndreieck = empfohlen, Haken = in Ordnung, i = Info). **Rechte Maustaste** auf einen Prüfpunkt öffnet Details, *Korrigieren …* und *Anleitung (Microsoft Learn)* – die passende Herstellerseite, gerade für Punkte ohne automatische Korrektur (auch im Bericht verlinkt). Doppelklick öffnet die Details. Wo das Tool nicht selbst korrigiert, es aber per Skript geht, gibt es ein **fertiges PowerShell-Skript** (anzeigen, kopieren, speichern, im ISE öffnen oder als Admin ausführen; `AD-Hygiene\AD-Skript.cmd`): Schattenkopien einrichten (VSS-Speicher + geplante Aufgabe werktags 7 und 12 Uhr), Windows Server-Sicherung des DCs, Windows LAPS (Schema, Rechte, GPO), „Kennwort läuft nie ab“ entfernen, verwaiste adminCount, uneingeschränkte Delegierung, SPNs von Admins, Prä-Windows-2000-Gruppe, Zeit-Resync, Replikation anstoßen, dcdiag ausführlich, redircmp. Auch diese Skripte zeigen vorher an, was sie tun, und fragen J/N (Standard Nein). Jede Korrektur: Vorschau (`-WhatIf`), Rückfrage (Standard **Nein**), vorher Sicherung der alten Werte bzw. Objekte unter `Cache\AdBackup`. Bei kritischen Punkten (Papierkorb, krbtgt, LDAP-Signierung, NTLM) gibt es eine zusätzliche Warnung. Einstellungen im Abschnitt `AdHealth` der Konfiguration (Schwellwerte, NTP-Server, OU für deaktivierte Konten, Ausnahmen).
+
+```powershell
+Get-DUAdHealth | Format-Table Id, Ampel, Pruefung, Wert -AutoSize
+Invoke-DUAdHealthFix -Id K1 -Target alt.benutzer -WhatIf      # Vorschau
+Export-DUAdHealthReport -Cached -Format Html,Pdf -Open
+```
+
+## Drucker (ab v3.9, optional)
+
+Menü **Drucker** bzw. `Drucker\Drucker.cmd`. Druckserver: `Printers = @{ Servers = @('SERVER01') }` in der Konfiguration, sonst automatisch die Server mit im AD veröffentlichten Druckern. Zugriff per WinRM.
+
+- **Drucker verwalten**: Liste aller Drucker (Freigabe, im AD veröffentlicht, Treiber, IP, Standort, Status, Aufträge); neu anlegen (TCP/IP-Anschluss, Treiber, Freigabe, Veröffentlichung), freigeben/veröffentlichen, Standort/Kommentar ändern, Weboberfläche öffnen, entfernen (Einstellungen werden vorher gesichert).
+- **Treiber installieren**: aus einem Ordner mit entpacktem Treiber (.inf) auf dem Druckserver oder auf Clients (Ordner wird per WinRM kopiert, `pnputil`). Auf Clients vorinstallierte Treiber verhindern Admin-Abfragen beim Verbinden – seit PrintNightmare dürfen Benutzer keine Treiber mehr selbst installieren.
+- **Zuweisung per Gruppenrichtlinie (ab v4.2: zuerst der Bestand)**: zuerst alle bestehenden Zuweisungen – Gruppenrichtlinien-Einstellungen **jeder GPO** (Benutzer und Computer), **Bereitgestellte Drucker** der Druckverwaltung und Druckerverbindungen aus **Anmeldeskripten** (VBS, printui, Add-Printer, con2prt). Dann **Ändern** in derselben GPO (Drucker, Standarddrucker, Gruppen, Systeme), **Entfernen**, **GPO im Editor öffnen**, **Skript öffnen**. **Neu** landet in der GPO, die bereits Drucker enthält (sonst *DomainUpdate - Drucker*). Vorher Backup-GPO. CMD: `Drucker.cmd` → `L`, `M`, `X`, `Z`.
+- **Druckerbericht** (HTML/PDF/CSV) mit Hinweisen: Druckwarteschlange auf einem DC, unsichere Treiberinstallation, nicht freigegebene/nicht veröffentlichte Drucker, Fehlerstatus, volle Warteschlangen, nicht paketfähige Typ-3-Treiber, ungenutzte Treiber, Zuweisungen auf nicht mehr vorhandene Freigaben und **niedriger Toner** (aus dem SNMP-Netzwerkscan).
+
+```powershell
+Get-DUPrinter -ComputerName SERVER01 | Format-Table Name, Unc, Driver, IP, Status
+Add-DUPrinter -ComputerName SERVER01 -Name Empfang-MFP -Driver 'HP Universal Printing PCL 6' -IP 192.168.1.50 -ShareName Empfang -Publish -WhatIf
+Install-DUPrinterDriver -ComputerName PC02 -InfFolder D:\Treiber\HP_UPD -DriverName 'HP Universal Printing PCL 6'
+New-DUPrinterMap -Path '\\SERVER01\Empfang' -Group GG-Empfang -Default
+Get-DUPrinterMap | Format-Table Path, GroupText, SystemsText, Kind, Part, Source, Uid
+Set-DUPrinterMap -GpoName 'DomainUpdate - Drucker' -Uid '{…}' -Group GG-Empfang,GG-Chef -WhatIf
+Export-DUPrinterReport -Format Html,Pdf -Open
+```
+
+## Schwierige Rechner: außerhalb der Domäne, anderes Subnetz, Profil „Öffentlich“ (ab v3.5.2)
+
+**Am Rechner:** `Tools\Rechner-Einrichten.cmd` und `Tools\Rechner-Einrichten.ps1` zusammen auf den Rechner kopieren (z. B. USB-Stick) und per Doppelklick starten (fordert Adminrechte an). Abgefragt werden Update-Server-IP bzw. Subnetz, Netzwerkprofil, lokale Admins und Wake-on-LAN; vor dem Ausführen werden alle Einstellungen angezeigt. Das Skript
+
+1. stellt Netzwerkprofile von **Öffentlich auf Privat** (Domänennetz bleibt),
+2. schaltet **WinRM** ein (Dienst automatisch, HTTP-Listener, Remoting; Fallback `winrm quickconfig`),
+3. öffnet die **Firewall** für WinRM 5985 und Ping **nur vom Update-Server/Subnetz, in allen Profilen** (auch über Subnetzgrenzen),
+4. setzt ohne Domäne **LocalAccountTokenFilterPolicy = 1**, damit ein lokaler Administrator remote volle Rechte hat,
+5. schaltet optional **Wake-on-LAN** ein (Netzwerkkarte, Schnellstart aus) und zeigt die MAC-Adresse,
+6. endet mit einer **Diagnose** (Dienst, Listener, Profile, Firewall, Erreichbarkeit des Servers) und sagt, was auf dem Server noch zu tun ist.
+
+Protokoll: `C:\ProgramData\DomainUpdate\Setup\`. Nur prüfen: Auswahl „D“ bzw. `-Diagnose`.
+
+**Auf dem Update-Server** (nur für Rechner außerhalb der Domäne oder Zugriff per IP): `Einrichtung\Fremdrechner-Zulassen.cmd` bzw. Menü *Hilfe › Rechner außerhalb der Domäne zulassen*. Trägt den Rechner in **TrustedHosts** ein (vorhandene Einträge bleiben), speichert die Zugangsdaten eines **lokalen Administrators** verschlüsselt (DPAPI, nur auf diesem Server lesbar, Ordner `Config\Credentials` nur für Administratoren/SYSTEM) und testet die Anmeldung. Danach nutzt das Tool diese Zugangsdaten automatisch für genau diesen Rechner (Scan, Update, Neustart, Systemdetails, Software …); alle anderen Rechner laufen wie bisher mit dem angemeldeten Konto. Den Rechner in der GUI mit demselben Namen bzw. derselben IP hinzufügen.
+
+```powershell
+Set-DUComputerCredential -ComputerName 192.168.5.20,KASSE01      # fragt nach Zugangsdaten, TrustedHosts + Test
+Get-DUComputerCredential                                         # Übersicht (ohne Kennwörter)
+Remove-DUComputerCredential -ComputerName KASSE01
+Add-DUTrustedHost -ComputerName 192.168.5.*
+```
+
+## Software gezielt installieren / deinstallieren
+
+Menü **Updates und Software** (auch Rechtsklick und Detailfenster):
+
+- **Installieren:** im winget-Katalog suchen, Treffer markieren und/oder winget-IDs eintragen → wird auf den angehakten Computern als SYSTEM installiert (bzw. aktualisiert, falls schon vorhanden). Der Server lädt das Paket einmal in den Cache, die Clients holen es von dort; sonst laden sie selbst. Keine Windows Updates, kein Neustart. Fortschritt wie bei Updates in Spalte „Ergebnis / Fortschritt“.
+- **Deinstallieren:** Liste aller Programme aus dem Inventar der angehakten Computer (mit „installiert auf“). Markieren → wird nur dort deinstalliert, wo es installiert ist. Alternativ winget-Id, MSI-ProductCode `{…}` oder exakten Programmnamen eintragen. Reihenfolge: winget → `msiexec /x` → stiller Deinstallationsbefehl des Herstellers → Inno/NSIS-Schalter. Programme ohne stillen Deinstallationsweg werden gemeldet, nicht angefasst.
+
+PowerShell:
+
+```powershell
+Find-DUSoftware firefox
+Install-DUSoftware   -ComputerName WSCLIENT,DESKTOP10 -Id 7zip.7zip, Mozilla.Firefox
+Uninstall-DUSoftware -ComputerName WSCLIENT -Name 7zip.7zip, 'Notepad++ (64-bit x64)'
+Invoke-DomainUpdate  -ComputerName WSCLIENT -InstallIds 7zip.7zip       # gleiche Wirkung wie Install-DUSoftware
+```
+
+Hinweis: Programme, die nur im Benutzerprofil installiert sind (Bereich „Benutzer“, z. B. manche Teams/Zoom-Versionen), lassen sich als SYSTEM oft nicht entfernen.
+
+## Läuft gerade eine Installation?
+
+Menü *Computer › Läuft gerade eine Installation?* bzw. `Updates\Installation-Pruefen.cmd` / `Get-DUInstallActivity`. Geprüft werden: DomainUpdate-Worker, Windows-Update-Installer (`IsBusy`), TiWorker (Komponenteninstallation), MSI-Installationen, wusa, DISM, winget, Chocolatey. Zusätzlich angezeigt: Neustart ausstehend, angemeldeter Benutzer. Ergebnis steht in der Spalte „Aktivität“.
+
+Vor jeder Installation prüft das Tool das automatisch. Computer, auf denen gerade installiert wird, werden ausgelassen (Status **Beschäftigt**) und beim nächsten Lauf mitgenommen. Abschalten: `Execution.SkipIfBusy = $false` bzw. `-IgnoreBusy`.
+
+## Ausgaben je Lauf
+
+| Datei | Inhalt |
+|---|---|
+| `Report.html` | Übersicht mit Status je Client und Liste aller Updates/Pakete |
+| `Summary.csv` | Eine Zeile je Client (Status, Zähler, Neustart, Fehler) |
+| `Details.csv` | Jedes Update/Paket mit KB/Id, Version, Schweregrad, CVEs, Aktion, Ergebnis |
+| `Inventory.csv` | Installierte Software je Client |
+| `BySoftware.csv` | Je KB/Paket: auf wie vielen Rechnern ausstehend, installiert, fehlgeschlagen, mit Rechnernamen |
+| `DomainUpdate.log` | Ablauf-Log; auf den Clients zusätzlich `C:\ProgramData\DomainUpdate\worker.log` |
+
+Status: `Success`, `Partial` (einzelne Updates/Pakete fehlgeschlagen), `Failed`, `Unreachable`, `Busy` (Installation lief bereits, ausgelassen). CSVs nutzen `;` als Trennzeichen (Excel-DE).
+
+## Wichtige Einstellungen
+
+- `WindowsUpdate.Source`: Ohne WSUS lädt `Default` direkt von Windows Update. `MicrosoftUpdate` bringt zusätzlich Updates für andere Microsoft-Produkte, auf Servern dann aber auch SQL-Server-Updates. Für Server lieber bei `Default` bleiben. Da jeder Client selbst aus dem Internet lädt, verteilt `RandomDelayMinutes` die Last. Windows-Übermittlungsoptimierung (Peer-to-Peer im LAN, per GPO „Download-Modus 1“) spart zusätzlich Bandbreite.
+- `Winget.ExcludeIds`: Software, die anders verwaltet wird (Office, Teams, Fachanwendungen) oder deren Updates erst getestet werden müssen.
+- `Winget.IncludeIds`: Wenn gesetzt, werden nur diese Pakete aktualisiert (vorsichtiger Start).
+- `Winget.InstallIds`: Standardsoftware, die überall installiert sein soll, z. B. `@('7zip.7zip','Mozilla.Firefox','Notepad++.Notepad++')`.
+- `Reboot.SkipIfUserLoggedOn = $true`: kein Neustart, solange jemand angemeldet ist.
+
+## Grenzen und Hinweise
+
+- winget im SYSTEM-Kontext aktualisiert Pakete, die **maschinenweit** installiert sind. Programme, die nur im Benutzerprofil liegen (z. B. manche Zoom-/Spotify-Installationen), werden so nicht erfasst.
+- Pakete aus dem Microsoft Store (`msstore`) werden bewusst ausgelassen.
+- Die winget-Ausgabe wird als Text geparst (sprachunabhängig über die Spaltenköpfe). Bei sehr langen Namen mit Sonderzeichen kann eine Zeile gelegentlich übersprungen werden.
+- Kein Upgrade auf neue Windows-Versionen (Funktionsupdates sind ausgeschlossen); das gehört in einen eigenen, geplanten Rollout.
+
+## Sicherheit (optional)
+
+**Dienstkonto (gMSA)** statt Admin-Kennwort im Task: Menü *Sicherheit › Dienstkonto (gMSA) einrichten* bzw. `Einrichtung\gMSA-Einrichten.cmd` / `New-DUServiceAccount -TargetOU 'OU=Computer,DC=contoso,DC=local'`. Legt an: KDS-Stammschlüssel (falls fehlend), Gruppe `DU-UpdateAdmins`, gMSA `gmsa-update` (Kennwort verwaltet das AD, abrufbar nur für den Update-Server), installiert es auf dem Server und erstellt die GPO „DomainUpdate - Update-Konto als lokaler Admin“ (Gruppe → lokale Administratoren der Clients). Danach in *Automatik › Zeitpläne einrichten* `CONTOSO\gmsa-update$` eintragen. Für Server eine eigene OU/GPO verknüpfen. Falls „Install-ADServiceAccount“ scheitert: Update-Server einmal neu starten und erneut ausführen.
+
+**Skriptsignierung:** Menü *Sicherheit › Skripte signieren* bzw. `Einrichtung\Skripte-Signieren.cmd` / `Set-DUScriptSignature`. Braucht ein Codesignatur-Zertifikat (eigene CA, Vorlage „Codesignatur“). Das Zertifikat per GPO als „Vertrauenswürdiger Herausgeber“ verteilen, dann kann die Execution Policy per GPO auf **AllSigned**. Nach jeder Änderung an Skripten oder Konfiguration erneut signieren.
+
+**WinRM über HTTPS (5986):** Voraussetzung ist ein Computerzertifikat je Client (Autoenrollment aus der eigenen CA, Vorlage „Computer“ oder „Webserver“ mit FQDN). Dann Menü *Sicherheit › WinRM über HTTPS auf gewählten einrichten* (`Enable-DUWinRMHttps`, legt Listener + Firewallregel nur für die Server-IP an) und in der Konfiguration `Execution.UseSSL = $true`. Ab dann laufen alle Verbindungen verschlüsselt über 5986. Port 5985 kann danach per GPO geschlossen werden.
+
+## Compliance-Dashboard (optional)
+
+Nach jedem Lauf (und beim Import von Freigabe-Ergebnissen) schreibt das Tool je Computer eine Zeile nach `<Reports>\..\History\compliance.csv`. Tab **Compliance** zeigt daraus die Ampel:
+
+- **Grün:** in den letzten `GreenDays` (14) Tagen vollständig aktuell
+- **Gelb:** bis `YellowDays` (30) Tage oder ein offenes P1-Update
+- **Rot:** länger, nie aktuell gewesen oder P1 seit mehr als 7 Tagen offen
+
+**Dashboard öffnen** bzw. `Dokumentation\Compliance-Dashboard.cmd` erzeugt `Compliance.html` mit Ampel je Computer und dem Anteil aktueller Computer je Kalenderwoche. Einstellungen: Bereich `Compliance`.
+
+## Vorschläge für den Ausbau
+
+1. **Freigabe-Liste für Third-Party**: winget-Updates erst nach Test freigeben (Whitelist mit Versionsständen), statt immer „latest“.
+2. **Inventar zentral in SQL** statt CSV, wenn viele Clients dazukommen.
