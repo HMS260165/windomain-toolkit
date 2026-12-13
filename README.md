@@ -566,6 +566,12 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.0.3: Remotedesktop und Überwachter Ordnerzugriff
+
+- **Fernzugriff › RDP** startet `mstsc.exe` jetzt mit einer eigenen Verbindungsdatei je Rechner unter `%LOCALAPPDATA%\DomainUpdate\Rdp\` statt mit `Default.rdp` in „Dokumente“. Damit meldet der Überwachte Ordnerzugriff (Defender) keine Blockierung mehr. Anpassungen wie Auflösung oder Laufwerke speichert mstsc in dieser Datei.
+- **Sicherheitsvorlagen Defender:** neu **DEF37** (Liste zulässiger Apps für den Überwachten Ordnerzugriff einschalten) und **DEF38** (`C:\Windows\System32\mstsc.exe` zulassen). Beide gehören zur Ebene *Streng*, zusammen mit DEF36, und lassen sich in der Vorschlagsliste auch einzeln anhaken. Doku: [Überwachten Ordnerzugriff anpassen](https://learn.microsoft.com/en-us/defender-endpoint/customize-controlled-folders).
+- **Tipp:** Vor dem Blockiermodus den Überwachten Ordnerzugriff erst im Überwachungsmodus (Wert 2) laufen lassen und in der Ereignisanzeige (Ereignis 1124) sehen, welche Programme betroffen wären. Diese Programme gezielt zulassen.
+
 ## Neu in v5.0.2: SBOM nach Prüfbericht verbessert
 
 - **Eindeutige Kennung je Komponente:** Jede Datei des Pakets hat jetzt eine PURL (`pkg:github/hms260165/windomain-toolkit@v5.0.2#Pfad`), die Plattform eine CPE (Windows 11 24H2, Windows Server 2025, Windows PowerShell 5.1, .NET Framework 4.8.1). So ist ein Schwachstellenabgleich möglich.

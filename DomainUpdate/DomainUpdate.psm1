@@ -3932,7 +3932,7 @@ function Install-DURsatTools {
 . (Join-Path $PSScriptRoot 'Private\Monitoring.ps1')
 . (Join-Path $PSScriptRoot 'Private\Security.ps1')
 
-Export-ModuleMember -Function Stop-DUWorkerRun, Import-DUConfig, Get-DUTargetComputer, Test-DUReachability, Invoke-DomainUpdate, Export-DUReport,
+Export-ModuleMember -Function New-DURdpFile, Stop-DUWorkerRun, Import-DUConfig, Get-DUTargetComputer, Test-DUReachability, Invoke-DomainUpdate, Export-DUReport,
     Install-DUWorker, Uninstall-DUWorker, Get-DUWorkerStatus, Publish-DUWorkerPackage, Import-DUResult,
     Enable-DUWinRMGpo, Enable-DUWinRMRemote, Set-DURebootSchedule, Get-DURebootSchedule, Clear-DURebootSchedule,
     Get-DUInstallActivity, Get-DUBlockedUpdate, Block-DUUpdate, Unblock-DUUpdate, Uninstall-DUUpdate, Get-DUUpdateHistory,

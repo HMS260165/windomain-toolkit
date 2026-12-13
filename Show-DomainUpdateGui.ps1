@@ -2863,17 +2863,22 @@ $miDetail.Add_Click({ try { $c = $ui.GridClients.SelectedItem; if ($c) { Show-Sy
 $ui.CtxClients.Items.Insert(0, $miDetail)
 
 # --- Fernzugriff (Rechtsklick): RDP, Computerverwaltung, Dienste, Ereignisanzeige, C$, PowerShell, Ping ---
+function Start-DURdpSession([string]$Target) {
+    # eigene .rdp-Datei unter AppData statt Default.rdp in "Dokumente" (Überwachter Ordnerzugriff blockiert sonst mstsc.exe)
+    try { $f = New-DURdpFile -ComputerName $Target; Start-Process mstsc.exe -ArgumentList "`"$f`"" }
+    catch { Add-Log "RDP-Datei nicht angelegt ($($_.Exception.Message)) - starte direkt."; Start-Process mstsc.exe -ArgumentList "/v:$Target" }
+}
 function Open-DURemote([string]$Target, [string]$Kind) {
     if (-not $Target) { return }
     $short = ($Target -split '\.')[0]
     switch ($Kind) {
-        'Rdp'      { Start-Process mstsc.exe -ArgumentList "/v:$Target" }
+        'Rdp'      { Start-DURdpSession $Target }
         'TeamViewer' {
             $window.Cursor = 'Wait'
             try { $tv = @(Get-DUTeamViewerId -ComputerName $Target -ConfigPath $ui.TxtConfig.Text)[0] } finally { $window.Cursor = $null }
             if (-not $tv -or -not $tv.TeamViewerId) {
                 $why = if ($tv -and $tv.Error) { "nicht abfragbar ($($tv.Error))" } else { 'nicht installiert bzw. noch ohne TeamViewer-ID' }
-                if ([System.Windows.MessageBox]::Show("TeamViewer auf $short $why.`n`nStattdessen Remotedesktop (RDP) öffnen?", 'TeamViewer', 'YesNo', 'Question', 'Yes') -eq 'Yes') { Start-Process mstsc.exe -ArgumentList "/v:$Target" }
+                if ([System.Windows.MessageBox]::Show("TeamViewer auf $short $why.`n`nStattdessen Remotedesktop (RDP) öffnen?", 'TeamViewer', 'YesNo', 'Question', 'Yes') -eq 'Yes') { Start-DURdpSession $Target }
                 return
             }
             $exe = Get-DUTeamViewerExe

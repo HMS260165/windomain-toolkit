@@ -375,3 +375,28 @@ function Get-DUTeamViewerExe {
     foreach ($p in "$env:ProgramFiles\TeamViewer\TeamViewer.exe", "${env:ProgramFiles(x86)}\TeamViewer\TeamViewer.exe") { if ($p -and (Test-Path $p)) { return $p } }
     $null
 }
+
+function New-DURdpFile {
+    <#
+    .SYNOPSIS  Legt eine RDP-Verbindungsdatei im Benutzerprofil unter AppData an (nicht in "Dokumente"), damit der
+               Überwachte Ordnerzugriff (Defender) mstsc.exe beim Speichern nicht blockiert. Gibt den Pfad zurück.
+    .EXAMPLE   Start-Process mstsc.exe -ArgumentList "`"$(New-DURdpFile -ComputerName PC01)`""
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string]$ComputerName, [string]$Folder)
+    if (-not $Folder) {
+        $base = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [IO.Path]::GetTempPath() }
+        $Folder = Join-Path $base 'DomainUpdate\Rdp'
+    }
+    if ($ComputerName -notmatch '^[A-Za-z0-9._:\-\[\]]+$') { throw "Ungültiger Rechnername: $ComputerName" }
+    New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+    $file = Join-Path $Folder (($ComputerName -replace '[:\[\]]', '_') + '.rdp')
+    if (-not (Test-Path $file)) {
+        # nur beim ersten Mal anlegen - danach speichert mstsc Anpassungen (Auflösung, Laufwerke …) in dieser Datei
+        $lines = @("full address:s:$ComputerName", 'screen mode id:i:2', 'use multimon:i:0', 'authentication level:i:2',
+                   'prompt for credentials:i:0', 'redirectclipboard:i:1', 'redirectprinters:i:0', 'redirectdrives:i:0', 'autoreconnection enabled:i:1')
+        Set-Content -Path $file -Value $lines -Encoding Unicode
+    }
+    $file
+}
+
