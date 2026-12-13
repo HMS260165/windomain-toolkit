@@ -725,11 +725,21 @@ ul.tree,ul.tree ul{list-style:none;margin:0;padding-left:18px}ul.tree li{positio
 .b,.kpi div,.gpo,th,svg{print-color-adjust:exact;-webkit-print-color-adjust:exact}}@page{size:A4 landscape;margin:10mm}
 </style></head><body><h1>Dokumentation Netzwerk &amp; Domäne $(& $enc $doc.Domain.Name)</h1>
 <p class="m">Stand $(& $enc $(if ($doc.Collected -is [datetime]) { $doc.Collected.ToString('dd.MM.yyyy HH:mm') } else { ([string]$doc.Collected -replace 'T', ' ') })) - erfasst von $(& $enc $doc.CollectedBy) - erstellt $(Get-Date -Format 'dd.MM.yyyy HH:mm') mit DomainUpdate</p>
-<p class="toc"><a href="#top">Übersicht</a><a href="#dom">Domäne</a><a href="#ou">OU-Struktur</a><a href="#gpo">GPOs</a><a href="#usr">Benutzer</a><a href="#grp">Gruppen</a><a href="#cmp">Computer</a><a href="#dhcp">DHCP</a><a href="#dns">DNS</a><a href="#pki">Zertifikate</a><a href="#plan">Netzwerkplan</a><a href="#gw">Netze &amp; Gateways</a><a href="#net">Netzwerk-Scan</a></p>
+<p class="toc"><a href="#top">Übersicht</a><a href="#plan">Netzwerkplan</a><a href="#dom">Domäne</a><a href="#ou">OU-Struktur</a><a href="#gpo">GPOs</a><a href="#usr">Benutzer</a><a href="#grp">Gruppen</a><a href="#cmp">Computer</a><a href="#dhcp">DHCP</a><a href="#dns">DNS</a><a href="#pki">Zertifikate</a><a href="#gw">Netze &amp; Gateways</a><a href="#net">Netzwerk-Scan</a></p>
 <div class="kpi">$(($kpi.Keys | ForEach-Object { "<div><b>$($kpi[$_])</b>$(& $enc $_)</div>" }) -join '')</div>
 "@)
         if (@($doc.Warnings).Count) { [void]$sb.Append("<div class='warn'><b>Hinweise bei der Erfassung:</b><br>$((@($doc.Warnings) | ForEach-Object { & $enc $_ }) -join '<br>')</div>") }
         [void]$sb.Append("<h2 id='top'>Übersicht / Aufbau</h2>" + (Get-DUDocTopologySvg $doc))
+        # Netzwerkplan (grafisch) direkt nach der Übersicht - eigene Seite im PDF
+        [void]$sb.Append("<h2 id='plan' style='page-break-before:always'>Netzwerkplan</h2>")
+        if (@($doc.Network).Count) {
+            try {
+                $svgPlan = ConvertTo-DUNetworkMapSvg -Topology (Get-DUNetworkTopology -Doc $doc -Known @(Get-DUKnownDevice -Config $cfg))
+                [void]$sb.Append("<p class='m'>Internet, Gateways und je Netz die Geräte nach Art (Server, Arbeitsplätze, Drucker, Netzwerk, WLAN, NAS, Sonstige). Status aus dem Netzwerkscan vom $(& $enc $doc.Collected): grün erreichbar, orange neu, rot unbekannt, grau nicht mehr erreichbar.</p><div class='plan' style='page-break-inside:auto'>$svgPlan</div>")
+            }
+            catch { Write-DULog "Netzwerkplan: $($_.Exception.Message)" 'WARN'; [void]$sb.Append("<p class='m' style='color:#C62828'>Der Netzwerkplan konnte nicht erstellt werden: $(& $enc $_.Exception.Message)</p>") }
+        }
+        else { [void]$sb.Append("<p class='m'>Kein Netzwerkscan in dieser Erfassung - für den Netzwerkplan die Erfassung <b>mit</b> Netzwerkscan ausführen (Netzwerk › Netzwerk &amp; Domäne erfassen).</p>") }
         # Domäne
         $f = $doc.Forest; $dm = $doc.Domain; $pp = $doc.PasswordPolicy
         $kv = [ordered]@{ 'Gesamtstruktur' = "$($f.Name) (Ebene $($f.ForestMode))"; 'Domäne' = "$($dm.Name) / NetBIOS $($dm.NetBIOS) (Ebene $($dm.DomainMode))"; 'Schema-Master' = $f.SchemaMaster; 'Domänennamen-Master' = $f.NamingMaster
@@ -786,7 +796,6 @@ ul.tree,ul.tree ul{list-style:none;margin:0;padding-left:18px}ul.tree li{positio
         [void]$sb.Append('<h3>Vertrauenswürdige Stammzertifizierungsstellen (AD)</h3>' + (& $tbl $doc.RootCAs @('Name', 'ValidUntil', 'Thumbprint') @('Name', 'gültig bis', 'Fingerabdruck')))
         [void]$sb.Append('<h3>Zertifikatvorlagen</h3>' + (& $tbl $doc.CertificateTemplates @('DisplayName', 'Name', 'Version', 'Published', 'Changed') @('Vorlage', 'Name', 'Schema', 'veröffentlicht', 'geändert')))
         # Netze & Gateways
-        if (@($doc.Network).Count) { try { [void]$sb.Append("<h2 id='plan'>Netzwerkplan</h2><p class='m'>Geräte je Netz nach Art, Status aus dem Netzwerkscan (grün erreichbar, orange neu, rot unbekannt, grau nicht mehr erreichbar).</p>" + (ConvertTo-DUNetworkMapSvg -Topology (Get-DUNetworkTopology -Doc $doc -Known @(Get-DUKnownDevice -Config $cfg)))) } catch { Write-DULog "Netzwerkplan: $($_.Exception.Message)" 'WARN' } }
         [void]$sb.Append("<h2 id='gw'>Netze und Gateways</h2>")
         if (@($doc.Gateways).Count) {
             [void]$sb.Append('<div>' + ((@($doc.Gateways) | ForEach-Object { "<div class='gwbox'><b>Gateway $(& $enc $_.IP)</b><br>$(& $enc $(if ($_.Name) { $_.Name } else { '(kein DNS-Name)' }))<br>MAC $(& $enc $_.Mac)<br>Netze: $(& $enc $_.Networks)<br>Quelle: $(& $enc $_.Source)<br>Status: $(if ($_.Reachable -eq $false) { '<span style=''color:#C62828''>keine Ping-Antwort</span>' } elseif ($_.Reachable) { 'erreichbar' } else { 'nicht geprüft' })$(if ($_.OpenPorts) { "<br>offene Ports: $(& $enc $_.OpenPorts)" })$(if (Get-DUWebUrl -IP $_.IP -OpenPorts $_.OpenPorts) { "<br>Weboberfläche: $(& $web $_.IP $_.OpenPorts)" })</div>" }) -join '') + '</div>')
