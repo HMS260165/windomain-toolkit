@@ -81,7 +81,7 @@ DomainUpdate\
 │  └─ Fremdrechner-Zulassen.cmd      AUF DEM SERVER: Rechner außerhalb der Domäne / per IP zulassen (TrustedHosts + Zugangsdaten)
 ├─ Show-DomainUpdateGui.ps1          Grafische Oberfläche (WPF)
 ├─ Start-DomainUpdate.ps1            Startskript (manuell oder als geplanter Task)
-├─ Tools\                            Hilfsskripte für WinRM; Rechner-Einrichten.cmd + .ps1 = Notfall-Einrichtung AM RECHNER (auf USB-Stick kopieren)
+├─ Tools\                            Hilfsskripte für WinRM; Rechner-Einrichten.cmd + .ps1 = Notfall-Einrichtung AM RECHNER (auf USB-Stick kopieren); SBOM-Erstellen.cmd = Software-Stückliste (CycloneDX)
 └─ DomainUpdate\
    ├─ DomainUpdate.psd1 / .psm1      Modul (läuft auf dem Update-Server)
    ├─ Private\Worker.ps1             Wird auf jeden Client kopiert und dort als SYSTEM ausgeführt
@@ -565,6 +565,16 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 **Lokales Admin-Konto WS_Admin**: Empfohlen ist **Windows LAPS** (Menü *Sicherheit → WS_Admin per Windows LAPS einrichten* bzw. `LAPS-Einrichten.cmd`). Das Tool erweitert auf Wunsch einmalig das AD-Schema (nicht rückgängig zu machen, Schema-Admins), gibt den Computern der gewählten OUs das Recht, ihr Kennwort ins AD zu schreiben, und legt die GPO *DomainUpdate - LAPS* an (Sicherung im AD verschlüsselt, Wechsel alle 30 Tage, 16 Zeichen, nach Benutzung neu setzen und abmelden). Auf Windows 11 24H2 und Server 2025 legt Windows das Konto **WS_Admin selbst an** und verwaltet es (automatische Kontoverwaltung). Kennwort anzeigen bzw. sofort neu setzen: *LAPS: Stand / Kennwort anzeigen* – Kennwörter werden nie protokolliert. Ohne LAPS gibt es als Notlösung *lokales Konto WS_Admin anlegen* (eigenes Zufallskennwort je Gerät, nur einmal angezeigt, nicht gespeichert).
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
+
+## Neu in v5.0.1: Besserer Update-Status, Abbrechen, SBOM
+
+- **Live-Status je Rechner und Paket:** Die Tabelle zeigt „sucht Updates …“, „lädt herunter 45 % (1530/3400 MB)“, „installiert … (12 min)“ und das Ergebnis. Im Log steht jede Minute ein Lebenszeichen mit aktiven Installern (z. B. TiWorker, msiexec, winget) und der Zeit seit der letzten Änderung.
+- **Hänger-Hinweis:** Ändert sich der Status länger als `Execution.StallMinutes` (Standard 10 min), erscheint ein Hinweis mit Ursache: Worker-Task läuft nicht mehr, anderer Installer aktiv, Windows installiert noch (große kumulative Updates brauchen oft 20–60 min), Neustart steht aus oder Ziel antwortet nicht.
+- **Schneller Fehler:** Beendet sich der Worker-Task ohne Ergebnis, meldet der Lauf das nach etwa 30 Sekunden mit Code und letzter Zeile aus `worker.log`, statt bis zur Zeitüberschreitung zu warten.
+- **Statusleiste:** Laufzeit und „letzte Meldung vor …“ werden immer angezeigt; ein Anzeigefehler kann den Lauf nicht mehr „einfrieren“.
+- **Abbrechen:** fragt, ob auch auf den Zielrechnern abgebrochen werden soll (Worker-Task und winget stoppen, `Stop-DUWorkerRun`). Eine laufende Windows-Update-Installation führt Windows selbst sicher zu Ende.
+- **Server-Cache:** große Downloads zeigen alle 15 s den Fortschritt.
+- **SBOM:** Jedes Release enthält eine Software-Stückliste im Format CycloneDX 1.6 (CRA, BSI TR-03183-2) mit SHA-512 aller Dateien. Selbst erzeugen: `Tools\SBOM-Erstellen.cmd`.
 
 ## Neu in v5.0: WinDomain Toolkit
 

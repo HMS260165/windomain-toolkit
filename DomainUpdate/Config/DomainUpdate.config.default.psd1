@@ -16,6 +16,7 @@
     Execution = @{
         ThrottleLimit       = 25          # parallel bearbeitete Clients
         TimeoutMinutes      = 120         # max. Laufzeit pro Client
+        StallMinutes        = 10          # Hinweis, wenn sich der Status so lange nicht ändert
         WinRMPort           = 5985         # 5986 bei UseSSL
         UseSSL              = $false       # WinRM über HTTPS (vorher Enable-DUWinRMHttps auf den Clients, Zertifikat aus eigener CA)
         WorkDir             = 'C:\ProgramData\DomainUpdate'

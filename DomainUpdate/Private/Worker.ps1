@@ -239,11 +239,18 @@ function Invoke-WindowsUpdatePhase {
                 Set-WStatus ([int](($i / $n) * 100)) ("WU {0}/{1} Download: {2}" -f ($i + 1), $n, $u.Title)
                 if (-not $u.IsDownloaded -and (Use-WCacheForUpdate $u)) { $e.Source = 'Server-Cache'; Write-WLog "WU: aus Server-Cache $($u.Title)" }
                 if (-not $u.IsDownloaded) {
+                    $mb = 0; try { $mb = [int]([double]$u.MaxDownloadSize / 1MB) } catch { }
+                    try {
+                        $base = (Get-ChildItem "$env:windir\SoftwareDistribution\Download" -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+                        Set-Content -Path (Join-Path $WorkDir 'dl.txt') -Value ("{0}|{1}" -f [double]$base, [double]$u.MaxDownloadSize) -Encoding ASCII
+                    } catch { }
+                    Set-WStatus ([int](($i / $n) * 100)) ("WU {0}/{1} Download{3}: {2}" -f ($i + 1), $n, $u.Title, $(if ($mb) { " (ca. $mb MB)" } else { '' }))
                     Write-WLog "WU: Download $($u.Title) (Internet)"
                     try { $dl = $session.CreateUpdateDownloader(); $dl.Updates = $one; [void]$dl.Download(); $e.Source = 'Internet' } catch { Write-WLog "WU: Download-Fehler $($_.Exception.Message)" 'WARN' }
                 }
                 if (-not $u.IsDownloaded) { $e.Result = 'DownloadFailed'; $out.Failed++; continue }
 
+                Remove-Item (Join-Path $WorkDir 'dl.txt') -ErrorAction SilentlyContinue
                 Set-WStatus ([int]((($i + 0.5) / $n) * 100)) ("WU {0}/{1} Installation: {2}" -f ($i + 1), $n, $u.Title)
                 Write-WLog "WU: Installation $($u.Title)"
                 try {

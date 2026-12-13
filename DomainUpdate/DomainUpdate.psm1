@@ -309,7 +309,7 @@ $script:RemoteBlock = {
         $resultPath = Join-Path $WorkDir 'result.json'
         Set-Content -Path $workerPath -Value $WorkerText -Encoding UTF8
         Set-Content -Path (Join-Path $WorkDir 'job.json') -Value $JobJson -Encoding UTF8
-        Remove-Item $resultPath, (Join-Path $WorkDir 'worker.log') -ErrorAction SilentlyContinue
+        Remove-Item $resultPath, (Join-Path $WorkDir 'worker.log'), (Join-Path $WorkDir 'status.txt'), (Join-Path $WorkDir 'dl.txt') -ErrorAction SilentlyContinue
 
         $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$workerPath`" -WorkDir `"$WorkDir`""
         $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
@@ -319,12 +319,28 @@ $script:RemoteBlock = {
         Start-ScheduledTask -TaskName $taskName
 
         $deadline = (Get-Date).AddMinutes($TimeoutMinutes + 2)
+        $started = Get-Date; $notRunning = 0
         while (-not (Test-Path $resultPath)) {
             if ((Get-Date) -gt $deadline) {
                 Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
                 throw "Zeitüberschreitung nach $TimeoutMinutes Minuten."
             }
-            Start-Sleep -Seconds 10
+            if (Test-Path (Join-Path $WorkDir 'cancel.txt')) {
+                Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                Remove-Item (Join-Path $WorkDir 'cancel.txt') -ErrorAction SilentlyContinue
+                throw 'Abgebrochen (vom Update-Server angefordert).'
+            }
+            # Task beendet, aber kein Ergebnis? Dann nicht bis zur Zeitüberschreitung warten
+            if (((Get-Date) - $started).TotalSeconds -gt 20) {
+                $t = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                if (-not $t -or $t.State -ne 'Running') { $notRunning++ } else { $notRunning = 0 }
+                if ($notRunning -ge 3 -and -not (Test-Path $resultPath)) {
+                    $code = try { '0x{0:X8}' -f [int](Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop).LastTaskResult } catch { '?' }
+                    $last = try { @(Get-Content (Join-Path $WorkDir 'worker.log') -Tail 1 -ErrorAction Stop)[0] } catch { '' }
+                    throw "Worker-Task wurde ohne Ergebnis beendet (Zustand $(if ($t) { $t.State } else { 'fehlt' }), Code $code). Letzte Zeile worker.log: $last"
+                }
+            }
+            Start-Sleep -Seconds 5
         }
         Start-Sleep -Seconds 1
         $json = Get-Content $resultPath -Raw -Encoding UTF8
@@ -424,6 +440,129 @@ function New-DUJobJson {
         $job.Schedule    = $Config.Deployment.Schedule
     }
     $job | ConvertTo-Json -Depth 6
+}
+
+# Live-Status vom Ziel (testbar): Status-Datei, Alter, Task-Zustand, aktive Installer, Download-Fortschritt, letzte Logzeile
+$script:HeartbeatBlock = {
+    param([string]$d)
+    $o = [ordered]@{ Status = '0|startet …'; AgeSec = -1; Task = ''; Procs = ''; TiCpu = 0; DlPct = -1; DlMB = 0; DlTotalMB = 0; LastLog = ''; Reboot = $false }
+    try {
+        $f = Join-Path $d 'status.txt'
+        if (Test-Path $f) { $i = Get-Item $f; $o.Status = ([string](Get-Content $f -Raw -ErrorAction SilentlyContinue)).Trim(); $o.AgeSec = [int]((Get-Date) - $i.LastWriteTime).TotalSeconds }
+        $t = Get-ScheduledTask -TaskName 'DomainUpdate-Worker' -ErrorAction SilentlyContinue
+        $o.Task = if ($t) { [string]$t.State } else { 'fehlt' }
+        $names = 'TiWorker', 'TrustedInstaller', 'msiexec', 'wusa', 'winget', 'AppInstallerCLI', 'setup', 'MoUsoCoreWorker', 'dism', 'DismHost'
+        $ps = @(Get-Process -Name $names -ErrorAction SilentlyContinue)
+        $o.Procs = (@($ps | Group-Object ProcessName | ForEach-Object { if ($_.Count -gt 1) { "$($_.Name) x$($_.Count)" } else { $_.Name } }) -join ', ')
+        $ti = @($ps | Where-Object ProcessName -eq 'TiWorker'); if ($ti) { $o.TiCpu = [int](($ti | Measure-Object CPU -Sum).Sum) }
+        $dl = Join-Path $d 'dl.txt'
+        if ((Test-Path $dl) -and $o.Status -match 'Download') {
+            $base, $size = (Get-Content $dl -Raw) -split '\|'
+            $cur = (Get-ChildItem "$env:windir\SoftwareDistribution\Download" -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+            $got = [math]::Max(0, [double]$cur - [double]$base)
+            $o.DlMB = [int]($got / 1MB); $o.DlTotalMB = [int]([double]$size / 1MB)
+            if ([double]$size -gt 0) { $o.DlPct = [int][math]::Min(99, $got * 100 / [double]$size) }
+        }
+        $lg = Join-Path $d 'worker.log'
+        if (Test-Path $lg) { $o.LastLog = [string]@(Get-Content $lg -Tail 1 -ErrorAction SilentlyContinue)[0] }
+        $o.Reboot = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+    } catch { }
+    [pscustomobject]$o
+}
+
+function Get-DUStallHint {
+    # Erklärung, warum sich der Status nicht ändert (testbar)
+    param($Beat)
+    if (-not $Beat) { return 'Ziel antwortet nicht auf die Statusabfrage (WinRM/Netz prüfen). Der Worker läuft dort ggf. weiter.' }
+    if ($Beat.Task -and $Beat.Task -notin 'Running', '') { return "Worker-Task läuft nicht (Zustand $($Beat.Task)). Ergebnis kommt nicht mehr – Lauf abbrechen und worker.log prüfen." }
+    if ($Beat.Procs -match 'msiexec|setup|wusa') { return "Ein anderer Installer läuft ($($Beat.Procs)). Windows wartet, bis er fertig ist." }
+    if ($Beat.Status -match 'Download' -and $Beat.DlPct -ge 0) { return "Download läuft ($($Beat.DlMB) von ca. $($Beat.DlTotalMB) MB)." }
+    if ($Beat.Procs -match 'TiWorker|TrustedInstaller') { return "Windows installiert noch (TiWorker aktiv, CPU $($Beat.TiCpu) s). Große kumulative Updates brauchen oft 20–60 min." }
+    if ($Beat.Reboot) { return 'Ein Neustart steht aus. Manche Updates installieren erst nach dem Neustart weiter.' }
+    'Keine Installer-Aktivität erkennbar. Wenn das so bleibt: Lauf abbrechen, Rechner prüfen (worker.log).'
+}
+
+function Format-DUBeat {
+    # Statuszeile für Log/GUI (testbar): "[pct%] Text | Download 45 % | aktiv: TiWorker | letzte Änderung vor 2 min"
+    param($Beat)
+    if (-not $Beat) { return '[0%] keine Antwort vom Ziel' }
+    $pct, $txt = ([string]$Beat.Status) -split '\|', 2
+    $parts = @("[$pct%] $txt")
+    if ($Beat.DlPct -ge 0) { $parts += "Download $($Beat.DlPct) % ($($Beat.DlMB)/$($Beat.DlTotalMB) MB)" }
+    if ($Beat.Procs) { $parts += "aktiv: $($Beat.Procs)" }
+    if ($Beat.AgeSec -ge 60) { $parts += ('letzte Änderung vor {0} min' -f [int]($Beat.AgeSec / 60)) }
+    $parts -join ' | '
+}
+
+function Write-DUHeartbeat {
+    param([string]$Name, $Beat, [datetime]$Start, [hashtable]$Last, [int]$StallMinutes = 10)
+    $mins = [int]((Get-Date) - $Start).TotalMinutes
+    $line = Format-DUBeat $Beat
+    $key = if ($Beat) { "$($Beat.Status)|$($Beat.DlPct)|$($Beat.Procs)" } else { 'none' }
+    # bei Änderung sofort, sonst jede Minute (Lebenszeichen)
+    $due = -not $Last.ContainsKey("t$Name") -or ((Get-Date) - $Last["t$Name"]).TotalSeconds -ge 60
+    if ($Last[$Name] -ne $key -or $due) {
+        $Last[$Name] = $key; $Last["t$Name"] = Get-Date
+        Write-DULog ("{0} : läuft seit {1} min - {2}" -f $Name, $mins, $line)
+    }
+    $age = if ($Beat -and $Beat.AgeSec -ge 0) { $Beat.AgeSec } else { ((Get-Date) - $Start).TotalSeconds }
+    if (-not $Beat -or $age -ge $StallMinutes * 60) {
+        $warnKey = "$Name|$([int]($age / ($StallMinutes * 60)))"
+        if (-not $script:DUStallWarned) { $script:DUStallWarned = @{} }
+        if (-not $script:DUStallWarned.ContainsKey($warnKey)) {
+            $script:DUStallWarned[$warnKey] = $true
+            Write-DULog ("{0} : Hinweis | seit {1} min keine Änderung – {2}" -f $Name, [int]($age / 60), (Get-DUStallHint $Beat)) 'WARN'
+        }
+    }
+}
+
+function Invoke-DUBitsDownload {
+    # BITS-Download mit Fortschritt im Log (alle 15 s), Rückfall: Fehler werfen -> Aufrufer lädt direkt
+    param([string]$Source, [string]$Destination, [string]$Label)
+    $j = Start-BitsTransfer -Source $Source -Destination $Destination -Asynchronous -ErrorAction Stop
+    $last = Get-Date
+    try {
+        while ($j.JobState -in 'Queued', 'Connecting', 'Transferring', 'TransientError') {
+            Start-Sleep -Seconds 2
+            if (((Get-Date) - $last).TotalSeconds -ge 15) {
+                $last = Get-Date
+                $tot = [double]$j.BytesTotal; $got = [double]$j.BytesTransferred
+                $p = if ($tot -gt 0 -and $tot -lt [double]::MaxValue / 2) { '{0:N0} % ({1:N0}/{2:N0} MB)' -f ($got * 100 / $tot), ($got / 1MB), ($tot / 1MB) } else { '{0:N0} MB' -f ($got / 1MB) }
+                Write-DULog "Server-Cache: $Label – $p$(if ($j.JobState -eq 'TransientError') { ' (Verbindung wird erneut versucht)' })"
+            }
+        }
+        if ($j.JobState -eq 'Transferred') { Complete-BitsTransfer -BitsJob $j; return }
+        $err = "$($j.ErrorDescription)".Trim(); Remove-BitsTransfer -BitsJob $j -ErrorAction SilentlyContinue
+        throw "BITS: $($j.JobState) $err"
+    }
+    catch { try { if ($j.JobState -notin 'Transferred', 'Acknowledged') { Remove-BitsTransfer -BitsJob $j -ErrorAction SilentlyContinue } } catch { }; throw }
+}
+
+function Stop-DUWorkerRun {
+    <#
+    .SYNOPSIS  Bricht einen laufenden Worker auf Zielrechnern ab (geplanten Task DomainUpdate-Worker beenden).
+               Eine bereits laufende Windows-Update-Installation führt Windows selbst sicher zu Ende oder rollt sie zurück.
+    .EXAMPLE   Stop-DUWorkerRun -ComputerName PC01 -WhatIf
+    #>
+    [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
+    param([Parameter(Mandatory)][string[]]$ComputerName, [string]$ConfigPath, [pscredential]$Credential)
+    $cfg = if ($ConfigPath) { Import-DUConfig -Path $ConfigPath } else { Import-DUConfig }
+    if (-not $PSCmdlet.ShouldProcess(($ComputerName -join ', '), 'Worker-Lauf abbrechen')) { return }
+    $sb = {
+        param($d)
+        try { Set-Content -Path (Join-Path $d 'cancel.txt') -Value (Get-Date -Format s) -ErrorAction SilentlyContinue } catch { }
+        $t = Get-ScheduledTask -TaskName 'DomainUpdate-Worker' -ErrorAction SilentlyContinue
+        $was = if ($t) { [string]$t.State } else { 'fehlt' }
+        if ($t -and $t.State -eq 'Running') { Stop-ScheduledTask -TaskName 'DomainUpdate-Worker' -ErrorAction SilentlyContinue }
+        Get-Process -Name winget -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        try { Set-Content -Path (Join-Path $d 'status.txt') -Value '0|abgebrochen' -ErrorAction SilentlyContinue } catch { }
+        "Task war $was"
+    }
+    foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $sb -ArgumentList $cfg.Execution.WorkDir -Credential $Credential)) {
+        $msg = if ($r.Ok) { "Worker abgebrochen ($($r.Data))" } else { "Abbruch fehlgeschlagen: $($r.Error)" }
+        Write-DULog "$($r.ComputerName) : $msg" $(if ($r.Ok) { 'WARN' } else { 'ERROR' })
+        [pscustomobject]@{ ComputerName = $r.ComputerName; Ok = $r.Ok; Message = $msg }
+    }
 }
 
 function Invoke-DomainUpdate {
@@ -609,17 +748,14 @@ function Invoke-DomainUpdate {
         Write-DULog "Starte Worker lokal auf $lt ..."
         # Als Hintergrundjob, damit der Fortschritt alle 10 s gemeldet werden kann
         $lj = Start-Job -ScriptBlock $script:RemoteBlock -ArgumentList $workerText, $jobJson, $cfg.Execution.WorkDir, ([int]$cfg.Execution.TimeoutMinutes)
-        $t0 = Get-Date; $last = ''
-        $sf = Join-Path $cfg.Execution.WorkDir 'status.txt'
+        $t0 = Get-Date; $lastL = @{}; $lb = [datetime]::MinValue; $script:DUStallWarned = @{}
+        $stallL = if ($cfg.Execution.StallMinutes) { [int]$cfg.Execution.StallMinutes } else { 10 }
         while ($lj.State -eq 'Running' -or $lj.State -eq 'NotStarted') {
-            Start-Sleep -Seconds 5
-            $cur = if (Test-Path $sf) { (Get-Content $sf -Raw -ErrorAction SilentlyContinue) } else { '0|startet …' }
-            $cur = ([string]$cur).Trim()
-            if ($cur -and ($cur -ne $last -or (Get-Date).Second -lt 5)) {
-                $last = $cur
-                $pct, $txt = $cur -split '\|', 2
-                Write-DULog ("{0} : läuft seit {1} min - [{2}%] {3}" -f $lt, [int]((Get-Date) - $t0).TotalMinutes, $pct, $txt)
-            }
+            Start-Sleep -Seconds 2
+            if (((Get-Date) - $lb).TotalSeconds -lt 10) { continue }
+            $lb = Get-Date
+            $beat = try { & $script:HeartbeatBlock $cfg.Execution.WorkDir } catch { $null }
+            Write-DUHeartbeat -Name $lt -Beat $beat -Start $t0 -Last $lastL -StallMinutes $stallL
         }
         $lr = Receive-Job $lj -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.PSObject.Properties['Ok'] } | Select-Object -First 1
         Remove-Job $lj -Force -ErrorAction SilentlyContinue
@@ -642,6 +778,8 @@ function Invoke-DomainUpdate {
         $lastStatus = @{}
         $t0 = Get-Date; $lastBeat = Get-Date
         $wd = $cfg.Execution.WorkDir
+        $stallMin = if ($cfg.Execution.StallMinutes) { [int]$cfg.Execution.StallMinutes } else { 10 }
+        $script:DUStallWarned = @{}
         while ($true) {
             foreach ($cj in $rjob.ChildJobs) {
                 $n = $cj.Location
@@ -673,22 +811,15 @@ function Invoke-DomainUpdate {
                 $lastBeat = Get-Date
                 $pendingNames = @($rjob.ChildJobs | Where-Object { -not $done.ContainsKey($_.Location) } | ForEach-Object Location)
                 $hb = @{ ComputerName = $pendingNames; ErrorAction = 'SilentlyContinue'
-                         SessionOption = (New-PSSessionOption -OpenTimeout 10000 -OperationTimeout 20000)
-                         ScriptBlock = { param($d) $f = Join-Path $d 'status.txt'; if (Test-Path $f) { Get-Content $f -Raw -ErrorAction SilentlyContinue } else { '0|startet …' } }
-                         ArgumentList = $wd }
+                         SessionOption = (New-PSSessionOption -OpenTimeout 10000 -OperationTimeout 30000)
+                         ScriptBlock = $script:HeartbeatBlock; ArgumentList = $wd }
                 if ($Credential) { $hb.Credential = $Credential }
-                $tails = @{}
-                foreach ($line in @(Invoke-DUCommand $hb)) { $tails[$line.PSComputerName] = ([string]$line).Trim() }
+                $beats = @{}
+                foreach ($o in @(Invoke-DUCommand $hb)) { if ($o -and $o.PSComputerName) { $beats[$o.PSComputerName] = $o } }
                 if (-not $lastStatus) { $lastStatus = @{} }
+                if (-not $script:DUStallWarned) { $script:DUStallWarned = @{} }
                 foreach ($pn in $pendingNames) {
-                    $raw0 = if ($tails[$pn]) { $tails[$pn] } else { '0|startet …' }
-                    $pct, $txt = $raw0 -split '\|', 2
-                    $mins = [int]((Get-Date) - $t0).TotalMinutes
-                    # nur bei Änderung oder jede Minute melden, damit das Log lesbar bleibt
-                    if ($lastStatus[$pn] -ne $raw0 -or ((Get-Date).Second -lt 10)) {
-                        $lastStatus[$pn] = $raw0
-                        Write-DULog ("{0} : läuft seit {1} min - [{2}%] {3}" -f $pn, $mins, $pct, $txt)
-                    }
+                    Write-DUHeartbeat -Name $pn -Beat $beats[$pn] -Start $t0 -Last $lastStatus -StallMinutes $stallMin
                 }
             }
             Start-Sleep -Seconds 3
@@ -3055,8 +3186,8 @@ function Sync-DUCache {
             $dst = Join-Path $root "WU\$name"; $tmp = "$dst.part"
             Write-DULog "Server-Cache: lade WU $i/$($todo.Count) $name"
             try {
-                try { Start-BitsTransfer -Source $u -Destination $tmp -ErrorAction Stop }
-                catch { Invoke-WebRequest -Uri $u -OutFile $tmp -UseBasicParsing -ErrorAction Stop }
+                try { Invoke-DUBitsDownload -Source $u -Destination $tmp -Label "WU $i/$($todo.Count) $name" }
+                catch { Write-DULog "Server-Cache: BITS nicht möglich ($($_.Exception.Message)), lade direkt …"; Invoke-WebRequest -Uri $u -OutFile $tmp -UseBasicParsing -ErrorAction Stop }
                 Move-Item -LiteralPath $tmp -Destination $dst -Force
             }
             catch { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; Write-DULog "Server-Cache: $name nicht geladen ($($_.Exception.Message)) - Clients laden selbst." 'WARN' }
@@ -3801,7 +3932,7 @@ function Install-DURsatTools {
 . (Join-Path $PSScriptRoot 'Private\Monitoring.ps1')
 . (Join-Path $PSScriptRoot 'Private\Security.ps1')
 
-Export-ModuleMember -Function Import-DUConfig, Get-DUTargetComputer, Test-DUReachability, Invoke-DomainUpdate, Export-DUReport,
+Export-ModuleMember -Function Stop-DUWorkerRun, Import-DUConfig, Get-DUTargetComputer, Test-DUReachability, Invoke-DomainUpdate, Export-DUReport,
     Install-DUWorker, Uninstall-DUWorker, Get-DUWorkerStatus, Publish-DUWorkerPackage, Import-DUResult,
     Enable-DUWinRMGpo, Enable-DUWinRMRemote, Set-DURebootSchedule, Get-DURebootSchedule, Clear-DURebootSchedule,
     Get-DUInstallActivity, Get-DUBlockedUpdate, Block-DUUpdate, Unblock-DUUpdate, Uninstall-DUUpdate, Get-DUUpdateHistory,

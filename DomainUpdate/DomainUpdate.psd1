@@ -1,13 +1,13 @@
 ﻿@{
     RootModule        = 'DomainUpdate.psm1'
-    ModuleVersion     = '5.0.0'
+    ModuleVersion     = '5.0.1'
     GUID              = '3f6c2a9e-8d41-4b7a-9c1e-5a2d7e0b4f13'
     Author            = 'Sachverständigenbüro Schulte'
     CompanyName       = 'Sachverständigenbüro Schulte'
     Copyright         = '(c) 2026 Sachverständigenbüro Schulte, MIT-Lizenz'
     Description       = 'Zentrales Push-Update für Domänen-Arbeitsstationen: Windows Update (WU-API/WSUS) und Third-Party (winget/Chocolatey) mit Inventar, Neustart-Steuerung und CSV/HTML-Report.'
     PowerShellVersion = '5.1'
-    FunctionsToExport = @('Import-DUConfig', 'Get-DUTargetComputer', 'Test-DUReachability', 'Invoke-DomainUpdate', 'Export-DUReport',
+    FunctionsToExport = @('Stop-DUWorkerRun', 'Import-DUConfig', 'Get-DUTargetComputer', 'Test-DUReachability', 'Invoke-DomainUpdate', 'Export-DUReport',
                           'Install-DUWorker', 'Uninstall-DUWorker', 'Get-DUWorkerStatus', 'Publish-DUWorkerPackage', 'Import-DUResult',
                           'Enable-DUWinRMGpo', 'Enable-DUWinRMRemote',
                           'Set-DURebootSchedule', 'Get-DURebootSchedule', 'Clear-DURebootSchedule', 'Get-DUInstallActivity',
