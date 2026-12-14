@@ -37,6 +37,9 @@ trap {
 }
 $modulePath = Join-Path $scriptDir 'DomainUpdate\DomainUpdate.psd1'
 Import-Module $modulePath -Force
+# Edition: Lokal-Update-Tool (Einzelplatz) arbeitet immer nur mit diesem Computer
+$script:IsLokal = [bool](Get-DUEdition).IsLokal
+if ($script:IsLokal) { $Local = [switch]$true }
 # Bestehende Installation übernehmen (einmalig je Version, mit Sicherung; ändert keine Einstellungen)
 $script:migSteps = @(try { Invoke-DUMigration } catch { "[WARN] Migration: $($_.Exception.Message)" })
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
@@ -194,7 +197,7 @@ namespace DUGui34 {
         <Separator/>
         <MenuItem Name="MnuExit" Header="Beenden"/>
       </MenuItem>
-      <MenuItem Header="_Computer">
+      <MenuItem Name="MnuTopComputer" Header="_Computer">
         <MenuItem Name="BtnLocal" Header="Diesen Computer hinzufügen"/>
         <MenuItem Name="BtnManual" Header="Rechner hinzufügen …"/>
         <Separator/>
@@ -221,7 +224,7 @@ namespace DUGui34 {
           <MenuItem Name="MnuSysExport" Header="Systemdetails exportieren (einer / angehakte / alle) …"/>
         </MenuItem>
       </MenuItem>
-      <MenuItem Header="_Updates und Software">
+      <MenuItem Name="MnuTopUpdates" Header="_Updates und Software">
         <MenuItem Name="MnuVulnOverview" Header="Offene Updates nach Dringlichkeit (KEV/EPSS, alle Computer) …"/>
         <MenuItem Name="MnuHistory" Header="Update-Verlauf der gewählten Computer"/>
         <MenuItem Name="MnuApprovals" Header="Freigaben: Funktionsupdates (z. B. Windows 11 26H2) und neue Hauptversionen …"/>
@@ -229,6 +232,8 @@ namespace DUGui34 {
         <MenuItem Name="MnuBlockKB" Header="Update / Paket zentral sperren …"/>
         <MenuItem Name="MnuUninstallKB" Header="Update (KB) deinstallieren …"/>
         <MenuItem Name="MnuResetCache" Header="Reparatur: Update-Cache leeren"/>
+        <MenuItem Name="MnuWuHealth" Header="Windows Update prüfen und reparieren (Dienste, Cache, DISM/SFC, winget) …" Visibility="Collapsed"/>
+        <MenuItem Name="MnuLSchedule" Header="Automatisches Update (Zeitplan, optional mit Treibern) …" Visibility="Collapsed"/>
         <Separator/>
         <MenuItem Name="MnuSwInstall" Header="Software auf Angehakten installieren …"/>
         <MenuItem Name="MnuSwUninstall" Header="Software auf Angehakten deinstallieren …"/>
@@ -240,7 +245,8 @@ namespace DUGui34 {
           <MenuItem Name="MnuVulnInfo" Header="Was bedeuten P1 bis P4?"/>
         </MenuItem>
       </MenuItem>
-      <MenuItem Header="_Benutzer">
+      <MenuItem Name="MnuTopUsers" Header="_Benutzer">
+        <MenuItem Name="MnuLUsers" Header="Lokale Benutzer und Administratoren …" Visibility="Collapsed"/>
         <MenuItem Name="MnuUsers" Header="Benutzer verwalten (anlegen, kopieren, löschen, Kennwort) …"/>
         <MenuItem Name="MnuGroups" Header="Gruppen verwalten (anlegen, kopieren, Mitglieder) …"/>
         <MenuItem Name="MnuInactive" Header="Inaktive Konten (Vorschlagsliste) …"/>
@@ -248,7 +254,9 @@ namespace DUGui34 {
         <MenuItem Name="MnuHomeShare" Header="Freigabe für persönliche Laufwerke einrichten …"/>
         <MenuItem Name="MnuRedirect" Header="Ordnerumleitung einrichten / anzeigen …"/>
       </MenuItem>
-      <MenuItem Header="_Richtlinien">
+      <MenuItem Name="MnuTopPolicy" Header="_Richtlinien">
+        <MenuItem Name="MnuLPwd" Header="Kennwort- und Sperrrichtlinie dieses Computers …" Visibility="Collapsed"/>
+        <MenuItem Name="MnuLBaseline" Header="Sicherheitsvorlagen lokal: Defender, Microsoft 365, Edge, Chrome …" Visibility="Collapsed"/>
         <MenuItem Name="MnuGpo" Header="Gruppenrichtlinien anzeigen und verwalten …"/>
         <MenuItem Name="MnuPwd" Header="Kennwortrichtlinie prüfen und setzen …"/>
         <MenuItem Name="MnuDrives" Header="Laufwerkszuordnungen: Bestand, ändern, neu …"/>
@@ -258,7 +266,8 @@ namespace DUGui34 {
         <MenuItem Name="MnuPolicyReport" Header="Richtlinienbericht (HTML/PDF/CSV)"/>
         <MenuItem Name="MnuGpoBackups" Header="GPO-Sicherungen / Wiederherstellen …"/>
       </MenuItem>
-      <MenuItem Header="Dr_ucker">
+      <MenuItem Name="MnuTopPrinters" Header="Dr_ucker">
+        <MenuItem Name="MnuLPrinters" Header="Drucker dieses Computers (Status, Warteschlange, Treiber) …" Visibility="Collapsed"/>
         <MenuItem Name="MnuPrinters" Header="Drucker verwalten (anlegen, freigeben, Treiber) …"/>
         <MenuItem Name="MnuPrinterReport" Header="Druckerbericht (HTML/PDF/CSV)"/>
         <Separator/>
@@ -266,7 +275,7 @@ namespace DUGui34 {
         <MenuItem Name="MnuPrnHealthLast" Header="Druckerhygiene: letzte Prüfung anzeigen …"/>
         <MenuItem Name="MnuPrnHealthReport" Header="Druckerhygiene: Bericht (HTML/PDF/CSV)"/>
       </MenuItem>
-      <MenuItem Header="_Netzwerk">
+      <MenuItem Name="MnuTopNet" Header="_Netzwerk">
         <MenuItem Name="MnuNetMap" Header="Netzwerkplan (grafisch) …"/>
         <MenuItem Name="MnuDdScan" Header="Netzwerk &amp; Domäne erfassen (inkl. Netzwerkscan)"/>
         <MenuItem Name="MnuDdOpen" Header="Dokumentation Netzwerk &amp; Domäne öffnen"/>
@@ -279,7 +288,7 @@ namespace DUGui34 {
         <Separator/>
         <MenuItem Name="MnuOui" Header="MAC-Herstellerliste aktualisieren (IEEE)"/>
       </MenuItem>
-      <MenuItem Header="_Prüfen und Überwachen">
+      <MenuItem Name="MnuTopCheck" Header="_Prüfen und Überwachen">
         <MenuItem Name="GrpAd" Header="Active Directory">
           <MenuItem Name="MnuAdHealth" Header="AD prüfen (Ampel, Best Practices, Korrekturen) …"/>
           <MenuItem Name="MnuAdHealthLast" Header="Letzte Prüfung anzeigen …"/>
@@ -304,7 +313,7 @@ namespace DUGui34 {
         <MenuItem Name="MnuSecMonthly" Header="Monatlicher Sicherheitsbericht (alle Bereiche): jetzt erstellen …"/>
         <MenuItem Name="MnuSecSchedule" Header="Monatlicher Sicherheitsbericht: automatisch per Mail einrichten …"/>
       </MenuItem>
-      <MenuItem Header="S_icherheit">
+      <MenuItem Name="MnuTopSec" Header="S_icherheit">
         <MenuItem Name="MnuLaps" Header="Lokales Admin-Konto WS_Admin per Windows LAPS einrichten …"/>
         <MenuItem Name="MnuLapsStatus" Header="LAPS: Stand aller Computer / Kennwort anzeigen …"/>
         <MenuItem Name="MnuLocalAdmin" Header="Notlösung ohne LAPS: lokales Konto WS_Admin anlegen …"/>
@@ -313,7 +322,7 @@ namespace DUGui34 {
         <MenuItem Name="MnuSign" Header="Skripte signieren (für AllSigned)"/>
         <MenuItem Name="MnuHttps" Header="WinRM über HTTPS auf gewählten einrichten"/>
       </MenuItem>
-      <MenuItem Header="_Einrichtung">
+      <MenuItem Name="MnuTopSetup" Header="_Einrichtung">
         <MenuItem Name="GrpWorker" Header="Worker (Update-Agent)">
           <MenuItem Name="MnuClientCheck" Header="Clients prüfen und reparieren (angehakte, sonst alle) …"/>
           <MenuItem Name="MnuClientCheckLast" Header="Letzte Clientprüfung anzeigen …"/>
@@ -358,7 +367,7 @@ namespace DUGui34 {
       <DockPanel>
         <TextBlock Name="TxtConfigShow" DockPanel.Dock="Right" Foreground="#C9D6EA" VerticalAlignment="Center" FontSize="11"/>
         <TextBlock Foreground="White" FontSize="13" VerticalAlignment="Center">
-          <Run Text="WinDomain Toolkit" FontWeight="Bold" FontSize="15"/><Run Text="     ① Computer laden   →   ② Scannen   →   ③ Auswahl installieren   →   ④ Status prüfen" Foreground="#DCE6F5"/>
+          <Run Text="WinDomain Toolkit" FontWeight="Bold" FontSize="15"/><Run Name="RunSteps" Text="     ① Computer laden   →   ② Scannen   →   ③ Auswahl installieren   →   ④ Status prüfen" Foreground="#DCE6F5"/>
         </TextBlock>
       </DockPanel>
     </Border>
@@ -370,7 +379,7 @@ namespace DUGui34 {
       <TabItem Header="  ① Computer  ">
         <Grid Margin="6">
           <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-          <DockPanel Grid.Row="0" Margin="0,0,0,6">
+          <DockPanel Name="PnlOU" Grid.Row="0" Margin="0,0,0,6">
             <TextBlock Text="OU:" VerticalAlignment="Center" Margin="0,0,6,0"/>
             <Button Name="BtnLoad" DockPanel.Dock="Right" Content="Laden" Style="{StaticResource Primary}" Margin="6,0,0,0" Width="80"/>
             <ComboBox Name="CmbKind" DockPanel.Dock="Right" Width="180" Margin="6,0,0,0" SelectedIndex="0" ToolTip="Welche Computer aus der OU geladen werden">
@@ -416,6 +425,7 @@ namespace DUGui34 {
                 <TextBlock Text="Umfang:" VerticalAlignment="Center" Margin="0,0,6,0" FontWeight="SemiBold"/>
                 <CheckBox Name="ChkWU" Content="Windows Update" IsChecked="True" VerticalAlignment="Center" Margin="0,0,12,0"/>
                 <CheckBox Name="ChkWinget" Content="winget (Third-Party)" IsChecked="True" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                <CheckBox Name="ChkDrivers" Content="Treiber" VerticalAlignment="Center" Margin="0,0,12,0" Visibility="Collapsed" ToolTip="Treiber aus Windows Update mit anbieten und installieren"/>
                 <CheckBox Name="ChkWol" Content="Ausgeschaltete wecken (WoL)" VerticalAlignment="Center" Margin="0,0,12,0" ToolTip="Nicht erreichbare Computer vor dem Lauf per Wake-on-LAN wecken und warten"/>
                 <CheckBox Name="ChkCache" Content="über Server-Cache" IsChecked="True" VerticalAlignment="Center" ToolTip="Der Server lädt jedes Update einmal, die Clients holen es von seiner Freigabe. Fehlt etwas, lädt der Client selbst aus dem Internet."/>
               </StackPanel>
@@ -803,6 +813,7 @@ $ui.GridPending.ItemsSource = $pending
 $pendingView = [System.Windows.Data.CollectionViewSource]::GetDefaultView($pending)
 $ui.TxtConfig.Text = $ConfigPath
 $guiVersion = (Get-Module DomainUpdate).Version.ToString()
+if ($script:IsLokal) { $guiVersion = [string](Get-DUEdition).Version }
 $window.Title = "WinDomain Toolkit v$guiVersion"
 $state = @{ PS = $null; Handle = $null; LogIndex = 0; ReportDir = $null; RunTotal = 0; OnDone = $null; FillPending = $false }
 
@@ -1261,6 +1272,7 @@ function Start-UpdateRun {
         SkipWindowsUpdate = -not $ui.ChkWU.IsChecked; SkipWinget = -not $ui.ChkWinget.IsChecked
         RebootServers = [bool]$ui.ChkRebootSrv.IsChecked
     }
+    if ($ui.ChkDrivers.IsChecked) { $params.IncludeDrivers = $true }
     if ($Selection) { $params.Selection = $Selection } else { $params.ComputerName = $targets }
     if (-not $ScanOnly -and $ui.ChkRebootAtRun.IsChecked -and $reboot -ne 'None') { $params.RebootAt = Get-RebootTime }
     if ($ui.ChkWol.IsChecked) { $params.WakeOnLan = $true }
@@ -3285,7 +3297,7 @@ function Show-GpoBackups {
 $script:pwdProfile = 'Microsoft'; $script:pwdCustom = $null
 function Show-PasswordValueDialog([hashtable]$Start) {
     # eigene Kennwortwerte abfragen, vorbelegt mit den aktuellen Werten der Domäne (oder den zuletzt eingegebenen)
-    $cur = @(Get-DUPasswordPolicy | Where-Object Type -eq 'Domäne')[0]
+    $cur = if ($script:IsLokal) { Get-DULocalPasswordPolicy } else { @(Get-DUPasswordPolicy | Where-Object Type -eq 'Domäne')[0] }
     $ms = Invoke-DUModuleCmd { Get-DUPasswordBaseline Microsoft }; $bsi = Invoke-DUModuleCmd { Get-DUPasswordBaseline BSI }
     $rows = [ordered]@{ MinLength = 'Minimale Kennwortlänge (Zeichen)'; History = 'Kennwortchronik (Anzahl, max. 24)'; MaxAgeDays = 'Maximales Kennwortalter (Tage, 0 = nie)'; MinAgeDays = 'Minimales Kennwortalter (Tage)'
                         LockoutThreshold = 'Kontosperrung nach Fehlversuchen (0 = nie)'; LockoutMinutes = 'Sperrdauer (Minuten, -1 = bis Admin entsperrt)'; ObservationMinutes = 'Zähler zurücksetzen nach (Minuten)' }
@@ -3302,7 +3314,7 @@ function Show-PasswordValueDialog([hashtable]$Start) {
       <Button Name="PSet" Padding="14,4" Margin="0,0,8,4" FontWeight="SemiBold" IsDefault="True" ToolTip="Werte in die Default Domain Policy eintragen (vorher Vorschau, Rückfrage und Sicherung)">In Richtlinie setzen …</Button>
       <Button Name="PCancel" Content="Abbrechen" Padding="12,4" IsCancel="True"/>
     </WrapPanel>
-    <TextBlock DockPanel.Dock="Top" TextWrapping="Wrap" Foreground="#555" Margin="0,0,0,8" Text="Vorbelegt mit den aktuellen Werten der Domäne. Rechts zum Vergleich: aktuell | Microsoft | BSI. 'In Richtlinie setzen' trägt die Werte in die Default Domain Policy ein (vorher Vorschau, Rückfrage und Sicherung). 'Nur prüfen' vergleicht nur und ändert nichts."/>
+    <TextBlock Name="PIntro" DockPanel.Dock="Top" TextWrapping="Wrap" Foreground="#555" Margin="0,0,0,8" Text="Vorbelegt mit den aktuellen Werten der Domäne. Rechts zum Vergleich: aktuell | Microsoft | BSI. 'In Richtlinie setzen' trägt die Werte in die Default Domain Policy ein (vorher Vorschau, Rückfrage und Sicherung). 'Nur prüfen' vergleicht nur und ändert nichts."/>
     <Grid>
       <Grid.ColumnDefinitions><ColumnDefinition Width="300"/><ColumnDefinition Width="90"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
       <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
@@ -3321,6 +3333,7 @@ function Show-PasswordValueDialog([hashtable]$Start) {
     $d.HComplexity.Text = "$(& $yn $cur.Complexity) | $(& $yn $ms.Complexity) | $(& $yn $bsi.Complexity)"
     if ($Start) { & $d.Fill $d ([pscustomobject]$Start) } else { & $d.Fill $d $cur }
     $d.Window.Tag = $d
+    if ($script:IsLokal) { $d.PIntro.Text = "Vorbelegt mit den aktuellen Werten dieses Computers. Rechts zum Vergleich: aktuell | Microsoft | BSI. 'In Richtlinie setzen' trägt die Werte in die lokale Sicherheitsrichtlinie ein (Vorschau, Rückfrage, vorher Sicherung)."; $d.PSet.ToolTip = 'Werte in die lokale Sicherheitsrichtlinie eintragen (vorher Vorschau, Rückfrage und Sicherung)' }
     $d.PNote.Text = 'Länge über 14 Zeichen: DomainUpdate setzt dann zusätzlich "Grenzwerte für die minimale Kennwortlänge lockern" (Windows Server 2022/2025, Windows 11). Strengere Werte nur für Admins besser als PSO.'
     $d.PMs.Add_Click({ $d = [System.Windows.Window]::GetWindow($this).Tag; & $d.Fill $d ([pscustomobject]$d.Ms) })
     $d.PBsi.Add_Click({ $d = [System.Windows.Window]::GetWindow($this).Tag; & $d.Fill $d ([pscustomobject]$d.Bsi) })
@@ -4488,8 +4501,8 @@ $ui.MnuAbout.Add_Click({ try {
 </Window>
 "@
     $w = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $x)); $w.Owner = $window
-    $w.FindName('AName').Text = "WinDomain Toolkit v$guiVersion"
-    $lines = @("Autor: $($man.Author)"); if ($man.CompanyName -and $man.CompanyName -ne $man.Author) { $lines += "Firma: $($man.CompanyName)" }
+    $w.FindName('AName').Text = "$((Get-DUEdition).Name) v$guiVersion"
+    $lines = @("Autor: $($man.Author)"); if ($script:IsLokal) { $lines += "Einzelplatz-Edition, Basis: Modul DomainUpdate v$((Get-DUEdition).BaseVersion)" }; if ($man.CompanyName -and $man.CompanyName -ne $man.Author) { $lines += "Firma: $($man.CompanyName)" }
     if ($pd.Contact) { $lines += "Kontakt: $($pd.Contact)" }
     if ($man.Copyright) { $lines += $man.Copyright }; $lines += 'Freie Nutzung ohne Gewähr'
     $w.FindName('AText').Text = ($lines -join "`n")
@@ -4899,6 +4912,257 @@ try {
         }
     }
 } catch { Add-Log "Hinweis: Menüsymbole nicht geladen ($($_.Exception.Message))" }
+
+# =============================================================================
+# Lokal-Update-Tool (Einzelplatz ohne Domäne, ab v5.2): lokale Fenster und Lokal-Modus
+# =============================================================================
+function Get-UiCfgPath { $ui.TxtConfig.Text }
+function New-LocalUserGui {
+    $n = Show-Input "Anmeldename des neuen lokalen Kontos (max. 20 Zeichen):" 'Neues lokales Konto' ''
+    if (-not $n) { return }
+    $fn = Show-Input "Vollständiger Name (optional):" 'Neues lokales Konto' ''
+    $adm = [System.Windows.MessageBox]::Show("Soll '$($n.Trim())' Administrator werden?`n`nEmpfehlung: Nein. Für die tägliche Arbeit ein Standardkonto, Administratorrechte nur für ein eigenes Verwaltungskonto.", 'Neues lokales Konto', 'YesNo', 'Question', 'No') -eq 'Yes'
+    $p = @{ Name = $n.Trim(); Admin = $adm; Confirm = $false }; if ($fn) { $p.FullName = $fn.Trim() }
+    $r = New-DULocalAccount @p
+    if ($r) { Show-SecretWindow 'Neues lokales Konto' "Konto:      $($r.Name)$(if ($r.Admin) { ' (Administrator)' })`nKennwort:   $($r.Password)" 'Das Startkennwort wird nur jetzt angezeigt und nirgends gespeichert. Bei der ersten Anmeldung muss es geändert werden.' }
+}
+function Show-LocalUsersGui {
+    Show-ActionGrid 'Lokale Benutzer und Administratoren' { @(Get-DULocalAccount -ConfigPath (Get-UiCfgPath)) } @('@Ampel=Status', 'Name', 'Vollname', 'Art', 'Admin=Administrator', 'Aktiv', 'LetzteAnmeldung=Letzte Anmeldung', 'KennwortGesetzt=Kennwort gesetzt', 'Hinweis') @(
+        @{ Label = 'Neues Konto …'; Icon = 0xE8FA; NoMenu = $true; Act = { param($s) New-LocalUserGui; 'reload' } }
+        @{ Label = 'Deaktivieren'; Icon = 0xE8F8; NeedSel = $true; Danger = $true; When = { param($s) [bool]@($s | Where-Object { $_.Aktiv -and $_.Art -ne 'System' }).Count }; Act = { param($s)
+            $n = @($s | Where-Object { $_.Aktiv -and $_.Art -ne 'System' } | ForEach-Object Name)
+            if (-not (Confirm-Change "Lokale Konten deaktivieren:`n$($n -join "`n")`n`nDie Konten bleiben erhalten und können jederzeit wieder aktiviert werden." 'Konten deaktivieren')) { return }
+            Set-DULocalAccountEnabled -Name $n -Enabled $false -ConfigPath (Get-UiCfgPath) -Confirm:$false | Out-Null; 'reload' } }
+        @{ Label = 'Aktivieren'; Icon = 0xE8FB; NeedSel = $true; When = { param($s) [bool]@($s | Where-Object { -not $_.Aktiv -and $_.Art -ne 'System' }).Count }; Act = { param($s)
+            $n = @($s | Where-Object { -not $_.Aktiv -and $_.Art -ne 'System' } | ForEach-Object Name)
+            if (-not (Confirm-Change "Lokale Konten aktivieren:`n$($n -join "`n")" 'Konten aktivieren')) { return }
+            Set-DULocalAccountEnabled -Name $n -Enabled $true -ConfigPath (Get-UiCfgPath) -Confirm:$false | Out-Null; 'reload' } }
+        @{ Label = 'Zum Administrator machen'; Icon = 0xE7EF; NeedSel = $true; When = { param($s) -not @($s)[0].Admin -and @($s)[0].Art -ne 'System' }; Act = { param($s)
+            $n = @($s)[0].Name; if (-not (Confirm-Change "'$n' in die lokale Gruppe Administratoren aufnehmen?`n(wirksam ab der nächsten Anmeldung)" 'Administrator')) { return }
+            Set-DULocalAdminMembership -Name $n -Admin $true -Confirm:$false | Out-Null; 'reload' } }
+        @{ Label = 'Adminrechte entfernen'; Icon = 0xE7EF; NeedSel = $true; Danger = $true; When = { param($s) [bool]@($s)[0].Admin }; Act = { param($s)
+            $n = @($s)[0].Name; if (-not (Confirm-Change "'$n' aus der lokalen Gruppe Administratoren entfernen (wird Standardbenutzer)?`nDas letzte aktive Administrator-Konto wird nie entfernt." 'Adminrechte entfernen')) { return }
+            Set-DULocalAdminMembership -Name $n -Admin $false -Confirm:$false | Out-Null; 'reload' } }
+        @{ Label = 'Neues Kennwort …'; Icon = 0xE8D7; NeedSel = $true; When = { param($s) @($s)[0].Art -eq 'Lokal' }; Act = { param($s)
+            $n = @($s)[0].Name; if ([System.Windows.MessageBox]::Show("Für '$n' ein neues, zufälliges Kennwort setzen?`nDas alte Kennwort gilt danach nicht mehr (mit EFS verschlüsselte Dateien des Kontos werden unlesbar).", 'Neues Kennwort', 'YesNo', 'Warning', 'No') -ne 'Yes') { return }
+            $r = Reset-DULocalAccountPassword -Name $n -Confirm:$false
+            if ($r) { Show-SecretWindow 'Neues Kennwort' "Konto:      $($r.Name)`nKennwort:   $($r.Password)" "Wird nur jetzt angezeigt und nirgends gespeichert.$(if ($r.MustChange) { ' Bei der nächsten Anmeldung muss es geändert werden.' })" } } }
+        @{ Label = 'Löschen …'; Icon = 0xE74D; NeedSel = $true; Danger = $true; When = { param($s) @($s)[0].Art -ne 'System' -and -not @($s)[0].Systemkonto }; Act = { param($s)
+            $n = @($s)[0].Name; if (-not (Confirm-Change "Lokales Konto '$n' LÖSCHEN?`nDer Profilordner C:\Users\$n bleibt erhalten. Besser: erst nur deaktivieren." 'Konto löschen')) { return }
+            Remove-DULocalAccount -Name $n -ConfigPath (Get-UiCfgPath) -Confirm:$false | Out-Null; 'reload' } }
+        @{ Label = 'Anleitung öffnen'; Icon = 0xE897; NeedSel = $true; Default = $true; Act = { param($s) Start-Process @($s)[0].Doku } }
+    ) 'Inaktive Konten werden nur vorgeschlagen - das Tool deaktiviert nie selbstständig. Das letzte aktive Administrator-Konto und das angemeldete Konto werden nie deaktiviert oder gelöscht. Systemkonten von Windows bleiben unverändert.' {
+        param($r) "$($r.Name) ($($r.Art)$(if ($r.Admin) { ', Administrator' }), $(if ($r.Aktiv) { 'aktiv' } else { 'deaktiviert' }))`nLetzte Anmeldung: $($r.LetzteAnmeldung), Kennwort gesetzt: $($r.KennwortGesetzt), läuft ab: $($r.KennwortLaeuftAb)$(if ($r.Beschreibung) { "`nBeschreibung: $($r.Beschreibung)" })`n$($r.Hinweis)`nLink: $($r.Doku)" }
+}
+function Invoke-LocalPasswordSet {
+    $p = if ($script:lpwdProfile -eq 'Eigene') { @{ Values = $script:pwdCustom } } else { @{ Profile = $script:lpwdProfile } }
+    $prev = Set-DULocalPasswordPolicy @p -WhatIf -ConfigPath (Get-UiCfgPath)
+    if (-not $prev -or $prev.Preview -eq 'keine Änderung') { [System.Windows.MessageBox]::Show('Die lokale Richtlinie entspricht bereits diesen Werten.', 'Kennwortrichtlinie') | Out-Null; return $false }
+    if (-not (Confirm-Change "Lokale Kennwortrichtlinie ändern ($($script:lpwdProfile)):`n`n$($prev.Preview -replace '; ', "`n")`n`nGilt für neue Kennwörter; vorhandene Kennwörter bleiben gültig." 'Kennwortrichtlinie ändern')) { return $false }
+    $r = Set-DULocalPasswordPolicy @p -Confirm:$false -ConfigPath (Get-UiCfgPath)
+    if ($r.Changed) { [System.Windows.MessageBox]::Show("Lokale Kennwortrichtlinie gesetzt.`nSicherung: $($r.Backup)", 'Kennwortrichtlinie') | Out-Null }
+    [bool]$r.Changed
+}
+function Show-LocalPasswordGrid {
+    if (-not $script:lpwdProfile) { $script:lpwdProfile = 'Microsoft' }
+    Show-ActionGrid "Kennwort- und Sperrrichtlinie dieses Computers ($($script:lpwdProfile))" { if ($script:lpwdProfile -eq 'Eigene') { @(Test-DULocalPasswordPolicy -Values $script:pwdCustom) } else { @(Test-DULocalPasswordPolicy -Profile $script:lpwdProfile) } } @('@Bewertung=Bewertung', 'Richtlinie', 'Einstellung', 'Ist', 'Empfehlung', 'Hinweis') @(
+        @{ Label = 'Microsoft-Empfehlung setzen …'; Icon = 0xE73E; Danger = $true; NoMenu = $true; Act = { param($s) $script:lpwdProfile = 'Microsoft'; [void](Invoke-LocalPasswordSet); 'reload' } }
+        @{ Label = 'BSI-Orientierung setzen …'; Icon = 0xE73E; Danger = $true; NoMenu = $true; Act = { param($s) $script:lpwdProfile = 'BSI'; [void](Invoke-LocalPasswordSet); 'reload' } }
+        @{ Label = 'Eigene Werte …'; Icon = 0xE70F; NoMenu = $true; Act = { param($s)
+            $v = Show-PasswordValueDialog $script:pwdCustom; if (-not $v) { return }
+            $script:pwdCustom = $v; $script:lpwdProfile = 'Eigene'; if ($script:pwdDialogAction -eq 'Set') { [void](Invoke-LocalPasswordSet) }; 'reload' } }
+        @{ Label = 'Sicherung wiederherstellen …'; Icon = 0xE777; NoMenu = $true; Act = { param($s)
+            $dlg = New-Object Microsoft.Win32.OpenFileDialog; $dlg.Filter = 'Sicherung (Lokal_Kennwortrichtlinie.inf)|Lokal_Kennwortrichtlinie.inf|INF (*.inf)|*.inf'
+            try { $dlg.InitialDirectory = Join-Path (Split-Path (Get-Config).Reporting.OutputPath) 'Cache\AdBackup' } catch { }
+            if (-not $dlg.ShowDialog()) { return }
+            if (-not (Confirm-Change "Lokale Kennwortrichtlinie auf den Stand der Sicherung zurücksetzen?`n$($dlg.FileName)" 'Wiederherstellen')) { return }
+            Restore-DULocalPasswordPolicy -Path $dlg.FileName -Confirm:$false; 'reload' } }
+    ) 'Prüft die lokale Sicherheitsrichtlinie (secedit) gegen die gewählte Empfehlung. "Setzen" zeigt vorher eine Vorschau, fragt nach und sichert die alte Richtlinie (Cache\AdBackup). Microsoft: 14 Zeichen, kein Ablaufzwang, Sperre nach 10 Fehlversuchen für 10 Minuten.' {
+        param($r) "$($r.Einstellung): $($r.Ist) (Empfehlung $($r.Empfehlung)) - $($r.Bewertung)$(if ($r.Hinweis) { "`n$($r.Hinweis)" })`nLink: https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-10/security/threat-protection/security-policy-settings/password-policy" }
+}
+function Show-LocalBaselineGui {
+    if (-not $script:lblLevel) { $script:lblLevel = 'Empfohlen' }
+    Show-ActionGrid "Sicherheitsvorlagen lokal (Ebene $($script:lblLevel))" { @(Test-DULocalBaseline -Level $script:lblLevel) } @('@Ampel=Status', 'Produkt', 'Einstellung', 'Ebene', 'Status=Stand', 'Ist', 'Soll') @(
+        @{ Label = 'Markierte setzen …'; Icon = 0xE73E; NeedSel = $true; Danger = $true; Act = { param($s)
+            $rows = @($s | Where-Object { $_.Status -ne 'OK' }); if (-not $rows) { [System.Windows.MessageBox]::Show('Die markierten Einstellungen sind bereits gesetzt.', 'Sicherheitsvorlagen') | Out-Null; return }
+            $hint = @(foreach ($p in @($rows.Product | Sort-Object -Unique)) { Invoke-DUModuleCmd { param($x) Get-DULocalBaselineHint -Product $x } @($p) })
+            $txt = (@($rows | Select-Object -First 25 | ForEach-Object { "$($_.Produkt): $($_.Einstellung): $($_.Ist) -> $($_.Soll)" }) -join "`n") + $(if ($rows.Count -gt 25) { "`n… und $($rows.Count - 25) weitere" })
+            if (-not (Confirm-Change "$($rows.Count) Einstellung(en) in die Registrierung dieses Computers schreiben:`n`n$txt$(if ($hint) { "`n`nHinweis: $($hint -join "`n")" })" 'Sicherheitsvorlagen setzen')) { return }
+            foreach ($g in @($rows | Group-Object Product)) { $r = Set-DULocalBaseline -Product $g.Name -Level Streng -Id @($g.Group | ForEach-Object Id) -Values (& { $h = @{}; foreach ($x in $g.Group) { $h[[string]$x.Id] = $x.Soll }; $h }) -ConfigPath (Get-UiCfgPath) -Confirm:$false; if ($r.Backup) { Add-Log "Sicherung: $($r.Backup)" } }
+            'reload' } }
+        @{ Label = 'Alle offenen eines Produkts setzen …'; Icon = 0xE73E; Danger = $true; NoMenu = $true; Act = { param($s, $c)
+            $p = Show-Input "Produkt: Defender, Office, Edge oder Chrome" 'Sicherheitsvorlagen' 'Edge'; if (-not $p) { return }
+            $p = @('Defender', 'Office', 'Edge', 'Chrome') | Where-Object { $_ -like "$($p.Trim())*" } | Select-Object -First 1; if (-not $p) { return }
+            $prev = Set-DULocalBaseline -Product $p -Level $script:lblLevel -WhatIf -ConfigPath (Get-UiCfgPath)
+            if (-not $prev.Count) { [System.Windows.MessageBox]::Show("$p : alle Einstellungen der Ebene $($script:lblLevel) sind gesetzt.", 'Sicherheitsvorlagen') | Out-Null; return }
+            if (-not (Confirm-Change "$p ($($script:lblLevel)): $($prev.Count) Einstellung(en):`n`n$((@($prev.Preview) | Select-Object -First 25) -join "`n")$(if ($prev.Hint) { "`n`nHinweis: $(@($prev.Hint) -join "`n")" })" 'Sicherheitsvorlagen setzen')) { return }
+            $r = Set-DULocalBaseline -Product $p -Level $script:lblLevel -ConfigPath (Get-UiCfgPath) -Confirm:$false; if ($r.Backup) { Add-Log "Sicherung: $($r.Backup)" }; 'reload' } }
+        @{ Label = 'Ebene wählen …'; Icon = 0xE71C; NoMenu = $true; Act = { param($s, $c)
+            $l = Show-Input "Ebene: B = Basis (unkritisch), E = Empfohlen (Microsoft-/Hersteller-Baseline), S = Streng (kann Benutzer einschränken)" 'Ebene' 'E'; if (-not $l) { return }
+            $script:lblLevel = @{ B = 'Basis'; E = 'Empfohlen'; S = 'Streng' }[$l.Trim().Substring(0, 1).ToUpper()]; if (-not $script:lblLevel) { $script:lblLevel = 'Empfohlen' }
+            $c.Window.Title = "Sicherheitsvorlagen lokal (Ebene $($script:lblLevel))"; 'reload' } }
+        @{ Label = 'Sicherung wiederherstellen …'; Icon = 0xE777; NoMenu = $true; Act = { param($s)
+            $dlg = New-Object Microsoft.Win32.OpenFileDialog; $dlg.Filter = 'Sicherung (Lokal_Vorlage_*.json, Lokal_WU_*.json)|Lokal_*.json'
+            try { $dlg.InitialDirectory = Join-Path (Split-Path (Get-Config).Reporting.OutputPath) 'Cache\AdBackup' } catch { }
+            if (-not $dlg.ShowDialog()) { return }
+            if (-not (Confirm-Change "Registrierungswerte auf den Stand der Sicherung zurücksetzen?`n$($dlg.FileName)" 'Wiederherstellen')) { return }
+            Restore-DULocalBaseline -Path $dlg.FileName -Confirm:$false | Out-Null; 'reload' } }
+        @{ Label = 'Anleitung öffnen'; Icon = 0xE897; NeedSel = $true; Default = $true; Act = { param($s) Start-Process @($s)[0].Doku } }
+    ) 'Ohne Domäne werden die empfohlenen Richtlinienwerte direkt in die Registrierung geschrieben (HKLM\SOFTWARE\Policies, Microsoft 365 Apps auch HKCU des angemeldeten Kontos). Vorher Vorschau, Rückfrage und Sicherung. Edge/Chrome zeigen die Werte unter edge://policy bzw. chrome://policy.' {
+        param($r) "$($r.Produkt) - $($r.Einstellung) [$($r.Ebene)]`nIst: $($r.Ist)   Soll: $($r.Soll)   ($($r.Status))`n$($r.Begruendung)`nSchlüssel: $($r.Schluessel) ($($r.Typ))`nLink: $($r.Doku)" }
+}
+function Show-LocalPrintersGui {
+    Show-ActionGrid 'Drucker dieses Computers' { @(Get-DULocalPrinter -ConfigPath (Get-UiCfgPath)) } @('@Ampel=Status', 'Name', 'Art', 'Anschluss', 'Treiber', 'Treiberdatum', 'Status=Druckerstatus', 'Auftraege=Aufträge', 'Standard', 'Hinweis') @(
+        @{ Label = 'Warteschlange leeren'; Icon = 0xE894; NeedSel = $true; When = { param($s) [int]@($s)[0].Auftraege -gt 0 }; Act = { param($s)
+            $n = @($s)[0].Name; if ([System.Windows.MessageBox]::Show("Alle $(@($s)[0].Auftraege) Aufträge von '$n' löschen?", 'Warteschlange', 'YesNo', 'Question', 'No') -ne 'Yes') { return }
+            Clear-DULocalPrintQueue -Name $n -Confirm:$false; 'reload' } }
+        @{ Label = 'Drucker entfernen …'; Icon = 0xE74D; NeedSel = $true; Danger = $true; Act = { param($s)
+            $n = @($s)[0].Name; if (-not (Confirm-Change "Drucker '$n' von diesem Computer entfernen?`nTreiber und Anschluss bleiben, die Einstellungen werden gesichert." 'Drucker entfernen')) { return }
+            Remove-DULocalPrinter -Name $n -ConfigPath (Get-UiCfgPath) -Confirm:$false | Out-Null; 'reload' } }
+        @{ Label = 'Unbenutzte Treiber entfernen …'; Icon = 0xE74D; Danger = $true; NoMenu = $true; Act = { param($s)
+            $prev = @(Remove-DULocalUnusedPrinterDriver -WhatIf 3>$null 6>$null)
+            if (-not (Confirm-Change "Druckertreiber entfernen, die kein Drucker mehr verwendet (Microsoft-Treiber bleiben)?" 'Treiber entfernen')) { return }
+            $r = @(Remove-DULocalUnusedPrinterDriver -Confirm:$false); [System.Windows.MessageBox]::Show("$(@($r | Where-Object Removed).Count) Treiber entfernt$(if (@($r | Where-Object { -not $_.Removed }).Count) { ", $(@($r | Where-Object { -not $_.Removed }).Count) noch in Benutzung bzw. gesperrt" }).", 'Druckertreiber') | Out-Null; 'reload' } }
+        @{ Label = 'Drucker hinzufügen (Windows-Einstellungen)'; Icon = 0xE710; NoMenu = $true; Act = { param($s) Start-Process 'ms-settings:printers' } }
+        @{ Label = 'Anleitung öffnen'; Icon = 0xE897; NeedSel = $true; Default = $true; Act = { param($s) Start-Process @($s)[0].Doku } }
+    ) 'WSD-Anschlüsse ("automatisch gefunden") sind die häufigste Ursache für Drucker, die zeitweise offline sind: im Drucker eine feste IP-Adresse vergeben und einen TCP/IP-Anschluss verwenden. Treiber am besten direkt beim Hersteller laden.' {
+        param($r) "$($r.Name) - $($r.Art) ($($r.Anschluss))`nTreiber: $($r.Treiber) $($r.Treiberversion) $($r.Treiberdatum)`nStatus: $($r.Status), Aufträge: $($r.Auftraege)$(if ($r.Freigegeben) { ', freigegeben' })`n$($r.Hinweis)" }
+}
+function Start-WuRepair([string[]]$Steps, [switch]$Full) {
+    $p = @{ ConfigPath = (Get-UiCfgPath); Confirm = $false }; if ($Steps) { $p.Step = $Steps }; if ($Full) { $p.Full = $true }
+    $plan = Invoke-DUModuleCmd { param($p) $q = @{} + $p; $q.Remove('Confirm'); $q.WhatIf = $true; (Repair-DUWindowsUpdate @q).Plan } @(, $p)
+    if (-not (Confirm-Change "Windows Update reparieren:`n`n$(@($plan) -join "`n`n")`n`nDas Tool startet NICHT selbst neu. Danach neu starten und erneut scannen." 'Windows Update reparieren')) { return }
+    Start-Detached -Command 'Repair-DUWindowsUpdate' -Params $p -Label "Reparatur Windows Update läuft ($(if ($Full) { 'komplett, DISM/SFC dauern bis zu 45 Minuten' } else { @($plan).Count.ToString() + ' Schritt(e)' })) …" -OnDone { param($out)
+        $r = @($out | Where-Object { $_.PSObject.Properties['Done'] })[0]
+        if ($r) { [System.Windows.MessageBox]::Show("Erledigt:`n$(@($r.Done) -join "`n")$(if (@($r.Errors).Count) { "`n`nFehler:`n$(@($r.Errors) -join "`n")" })`n`n$($r.Hint)", 'Windows Update reparieren', 'OK', $(if (@($r.Errors).Count) { 'Warning' } else { 'Information' })) | Out-Null } }
+}
+function Show-WuHealthGui {
+    Show-ActionGrid 'Windows Update prüfen und reparieren' { @(Get-DUWindowsUpdateHealth) } @('@Ampel=Status', 'Pruefung=Prüfung', 'Wert=Ergebnis', 'Fix=Reparatur') @(
+        @{ Label = 'Empfohlene Reparatur …'; Icon = 0xE90F; Danger = $true; NoMenu = $true; Act = { param($s) Start-WuRepair } }
+        @{ Label = 'Komplett (Dienste, Cache, DISM, SFC, winget) …'; Icon = 0xE90F; Danger = $true; NoMenu = $true; Act = { param($s) Start-WuRepair -Full } }
+        @{ Label = 'Nur diesen Schritt ausführen …'; Icon = 0xE768; NeedSel = $true; Danger = $true; When = { param($s) [bool]@($s)[0].Fix }; Act = { param($s) Start-WuRepair -Steps @($s | Where-Object Fix | ForEach-Object Fix | Sort-Object -Unique) } }
+        @{ Label = 'Nur Update-Cache leeren …'; Icon = 0xE74D; Danger = $true; NoMenu = $true; Act = { param($s) Start-WuRepair -Steps ClearCache } }
+        @{ Label = 'Anleitung öffnen'; Icon = 0xE897; NeedSel = $true; Default = $true; When = { param($s) [bool]@($s)[0].Doku }; Act = { param($s) Start-Process @($s)[0].Doku } }
+    ) 'Zuerst ausstehenden Neustart erledigen. "Empfohlene Reparatur" macht Dienste + Update-Cache und die vorgeschlagenen Schritte; "Komplett" zusätzlich DISM und SFC (dauert lange, läuft im Hintergrund weiter). Alte WSUS-Sperren (Reste einer früheren Domäne) werden mit Sicherung entfernt.' {
+        param($r) "$($r.Pruefung) ($($r.Ampel))`nErgebnis: $($r.Wert)`nEmpfehlung: $($r.Empfehlung)$(if ($r.Fix) { "`nReparaturschritt: $($r.Fix)" })$(if ($r.Doku) { "`nLink: $($r.Doku)" })" }
+}
+function Show-LocalScheduleGui {
+    $x = @'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Title="Automatisches Update (Zeitplan)" Height="520" Width="720" MinWidth="560" WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13" ResizeMode="CanResizeWithGrip">
+  <DockPanel Margin="12">
+    <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
+      <Button Name="SSave" Content="Speichern" Padding="14,4" Margin="0,0,8,4" FontWeight="SemiBold" IsDefault="True"/>
+      <Button Name="SRun" Content="Jetzt einmal ausführen" Padding="10,4" Margin="0,0,8,4"/>
+      <Button Name="SRemove" Content="Zeitplan entfernen" Padding="10,4" Margin="0,0,8,4"/>
+      <Button Name="SClose" Content="Schließen" Padding="12,4" IsCancel="True"/>
+    </WrapPanel>
+    <TextBlock Name="SState" DockPanel.Dock="Top" TextWrapping="Wrap" Foreground="#1E3F70" Margin="0,0,0,10"/>
+    <StackPanel>
+      <TextBlock Text="Tage" FontWeight="SemiBold"/>
+      <WrapPanel Margin="0,4,0,10">
+        <CheckBox Name="DDaily" Content="täglich" Margin="0,0,16,4"/>
+        <CheckBox Name="DMonday" Content="Mo" Margin="0,0,10,4"/><CheckBox Name="DTuesday" Content="Di" Margin="0,0,10,4"/><CheckBox Name="DWednesday" Content="Mi" Margin="0,0,10,4"/>
+        <CheckBox Name="DThursday" Content="Do" Margin="0,0,10,4"/><CheckBox Name="DFriday" Content="Fr" Margin="0,0,10,4"/><CheckBox Name="DSaturday" Content="Sa" Margin="0,0,10,4"/><CheckBox Name="DSunday" Content="So" Margin="0,0,10,4"/>
+      </WrapPanel>
+      <WrapPanel Margin="0,0,0,10">
+        <TextBlock Text="Uhrzeit" VerticalAlignment="Center" Width="120"/><TextBox Name="STime" Width="60" Padding="3" Text="12:00"/>
+        <TextBlock Text="Aktion" VerticalAlignment="Center" Margin="20,0,8,0"/>
+        <ComboBox Name="SMode" Width="200" SelectedIndex="0"><ComboBoxItem Content="Updates installieren" Tag="Install"/><ComboBoxItem Content="Nur prüfen und berichten" Tag="Scan"/></ComboBox>
+      </WrapPanel>
+      <TextBlock Text="Umfang" FontWeight="SemiBold"/>
+      <WrapPanel Margin="0,4,0,10">
+        <CheckBox Name="SWinget" Content="Programme (winget)" IsChecked="True" Margin="0,0,16,4"/>
+        <CheckBox Name="SDrivers" Content="Treiber aus Windows Update" Margin="0,0,16,4"/>
+        <CheckBox Name="SWake" Content="PC aus dem Energiesparmodus wecken" Margin="0,0,16,4"/>
+      </WrapPanel>
+      <TextBlock Text="Neustart" FontWeight="SemiBold"/>
+      <WrapPanel Margin="0,4,0,10">
+        <ComboBox Name="SReboot" Width="260" SelectedIndex="0"><ComboBoxItem Content="Aus (nur melden)" Tag="None"/><ComboBoxItem Content="Nur wenn nötig" Tag="IfRequired"/><ComboBoxItem Content="Immer" Tag="Force"/></ComboBox>
+        <TextBlock Text="zur Uhrzeit (leer = gleich danach)" VerticalAlignment="Center" Margin="12,0,8,0"/><TextBox Name="SRebootAt" Width="60" Padding="3"/>
+      </WrapPanel>
+      <TextBlock TextWrapping="Wrap" Foreground="#555" Text="Die Aufgabe läuft als SYSTEM, auch ohne Anmeldung. War der PC zum Termin aus, wird der Lauf nachgeholt, sobald er läuft. Neustart wartet immer, bis laufende Installationen fertig sind. Funktionsupdates (z. B. 26H2) und neue Hauptversionen von Programmen werden nur mit Freigabe installiert (Menü Updates und Software > Freigaben). Berichte: Datei > Alle Reports."/>
+    </StackPanel>
+  </DockPanel>
+</Window>
+'@
+    $w = New-DUWindow $x; $w.Window.Tag = $w
+    $w.Days = 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'
+    $w.Show = { param($w)
+        $st = Get-DULocalUpdateSchedule
+        $w.SState.Text = if ($st.Eingerichtet) { "Eingerichtet: $($st.Beschreibung)`nLetzter Lauf: $($st.LetzterLauf) $(if ($st.Ergebnis) { "(Ergebnis $($st.Ergebnis))" }), nächster Lauf: $($st.NaechsterLauf)" } else { 'Noch kein automatisches Update eingerichtet. Vorschlag: mittwochs 12:00 (nach dem Microsoft-Patchday am 2. Dienstag), Neustart aus.' }
+        $t = $null; try { $t = Get-ScheduledTask -TaskPath '\DomainUpdate\' -TaskName 'DomainUpdate-Automatik' -ErrorAction Stop } catch { }
+        if ($t) {
+            $a = [string]@($t.Actions)[0].Arguments; $tr = @($t.Triggers)[0]
+            try { $w.STime.Text = ([datetime]$tr.StartBoundary).ToString('HH:mm') } catch { }
+            if ($tr.DaysInterval) { $w.DDaily.IsChecked = $true } else { $dw = [int]$tr.DaysOfWeek; $i = 0; foreach ($d in 'Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday') { $w["D$d"].IsChecked = [bool](($dw -band [math]::Pow(2, $i))); $i++ } }
+            $w.SMode.SelectedIndex = $(if ($a -match '-ScanOnly') { 1 } else { 0 }); $w.SDrivers.IsChecked = ($a -match '-IncludeDrivers'); $w.SWinget.IsChecked = ($a -notmatch '-SkipWinget')
+            $w.SReboot.SelectedIndex = $(if ($a -match '-RebootMode IfRequired') { 1 } elseif ($a -match '-RebootMode Force') { 2 } else { 0 })
+            if ($a -match '-RebootAt "([^"]+)"') { $w.SRebootAt.Text = $Matches[1] }
+            try { $w.SWake.IsChecked = [bool]$t.Settings.WakeToRun } catch { }
+        } elseif (-not @($w.Days | Where-Object { $w["D$_"].IsChecked }).Count) { $w.DWednesday.IsChecked = $true }
+    }
+    & $w.Show $w
+    $w.SSave.Add_Click({ $w = [System.Windows.Window]::GetWindow($this).Tag
+        try {
+            $days = if ($w.DDaily.IsChecked) { @('Daily') } else { @($w.Days | Where-Object { $w["D$_"].IsChecked }) }
+            if (-not $days) { [System.Windows.MessageBox]::Show('Bitte mindestens einen Tag wählen.', 'Automatisches Update') | Out-Null; return }
+            $p = @{ Days = $days; Time = $w.STime.Text.Trim(); Mode = [string]$w.SMode.SelectedItem.Tag; RebootMode = [string]$w.SReboot.SelectedItem.Tag; Confirm = $false }
+            if ($w.SDrivers.IsChecked) { $p.IncludeDrivers = $true }; if (-not $w.SWinget.IsChecked) { $p.SkipWinget = $true }; if ($w.SWake.IsChecked) { $p.WakeToRun = $true }
+            if ($w.SRebootAt.Text.Trim()) { $p.RebootAt = $w.SRebootAt.Text.Trim() }
+            Register-DULocalUpdateSchedule @p | Out-Null; & $w.Show $w
+            Add-Log "Automatisches Update gespeichert: $($w.SState.Text -replace "`n", ' ')"
+        } catch { Add-Log "FEHLER: $(Get-ErrText $_)"; [System.Windows.MessageBox]::Show($_.Exception.Message, 'Automatisches Update', 'OK', 'Error') | Out-Null } })
+    $w.SRun.Add_Click({ $w = [System.Windows.Window]::GetWindow($this).Tag
+        try { Start-DULocalUpdateSchedule; [System.Windows.MessageBox]::Show('Das automatische Update läuft jetzt im Hintergrund (als SYSTEM). Den Bericht finden Sie danach unter Datei > Alle Reports.', 'Automatisches Update') | Out-Null; & $w.Show $w }
+        catch { [System.Windows.MessageBox]::Show("Noch kein Zeitplan gespeichert oder Start nicht möglich: $($_.Exception.Message)", 'Automatisches Update', 'OK', 'Warning') | Out-Null } })
+    $w.SRemove.Add_Click({ $w = [System.Windows.Window]::GetWindow($this).Tag
+        if ([System.Windows.MessageBox]::Show('Automatisches Update entfernen?', 'Automatisches Update', 'YesNo', 'Question', 'No') -ne 'Yes') { return }
+        try { Unregister-DULocalUpdateSchedule -Confirm:$false; & $w.Show $w } catch { [System.Windows.MessageBox]::Show($_.Exception.Message, 'Automatisches Update', 'OK', 'Error') | Out-Null } })
+    $w.SClose.Add_Click({ [System.Windows.Window]::GetWindow($this).Close() })
+    [void]$w.Window.ShowDialog()
+}
+$ui.MnuLUsers.Add_Click({ try { Show-LocalUsersGui } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuLPwd.Add_Click({ try { Show-LocalPasswordGrid } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuLBaseline.Add_Click({ try { Show-LocalBaselineGui } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuLPrinters.Add_Click({ try { Show-LocalPrintersGui } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuWuHealth.Add_Click({ try { Show-WuHealthGui } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuLSchedule.Add_Click({ try { Show-LocalScheduleGui } catch { Add-Log "FEHLER: $(Get-ErrText $_)"; [System.Windows.MessageBox]::Show($_.Exception.Message, 'Automatisches Update', 'OK', 'Error') | Out-Null } })
+
+function Set-LokalMode {
+    # Einzelplatz: nur Menüs, die ohne Domäne sinnvoll sind; Domänen-Einträge ausblenden (Code bleibt gleich, Fehlerbehebungen gelten für beide)
+    $hide = 'MnuTopNet', 'MnuTopSec', 'MnuTopSetup', 'BtnLocal', 'BtnManual', 'BtnPing', 'ChkAutoPing', 'GrpWol',
+            'MnuUsers', 'MnuGroups', 'MnuInactive', 'MnuHomeShare', 'MnuRedirect',
+            'MnuGpo', 'MnuPwd', 'MnuDrives', 'MnuPrinterMaps', 'MnuGpoBaseline', 'MnuPolicyReport', 'MnuGpoBackups',
+            'MnuPrinters', 'MnuPrinterReport', 'MnuPrnHealth', 'MnuPrnHealthLast', 'MnuPrnHealthReport',
+            'GrpAd', 'MnuShares', 'MnuSecMonthly', 'MnuSecSchedule', 'MnuResetCache',
+            'TabAuto', 'TabDomain', 'PnlOU', 'ChkWol', 'ChkCache', 'ChkRebootSrv'
+    foreach ($n in $hide) { if ($ui[$n]) { $ui[$n].Visibility = 'Collapsed' } }
+    foreach ($n in 'MnuLUsers', 'MnuLPwd', 'MnuLBaseline', 'MnuLPrinters', 'MnuWuHealth', 'MnuLSchedule', 'ChkDrivers') { if ($ui[$n]) { $ui[$n].Visibility = 'Visible' } }
+    $ic = @{ MnuLUsers = 0xE77B; MnuLPwd = 0xE8D7; MnuLBaseline = 0xE72E; MnuLPrinters = 0xE749; MnuWuHealth = 0xE90F; MnuLSchedule = 0xE787 }
+    foreach ($k in $ic.Keys) { try { $ui[$k].Icon = New-MenuGlyph $ic[$k] '#2B579A' 14; $ui[$k].Padding = '6,5' } catch { } }
+    if ($ui.MnuDevHealth) { $ui.MnuDevHealth.Header = 'Diesen Computer prüfen (Sicherheit, Betrieb, Härtung) …' }
+    if ($ui.GrpDev) { $ui.GrpDev.Header = 'Geräteprüfung' }
+    if ($ui.MnuCerts) { $ui.MnuCerts.Header = 'Ablaufende Zertifikate (Computer und eigene) …' }
+    if ($ui.MnuBackup) { $ui.MnuBackup.Header = 'Datensicherung (Dateiversionsverlauf, Windows-Sicherung, Veeam, Schattenkopien) …' }
+    if ($ui.MnuVulnOverview) { $ui.MnuVulnOverview.Header = 'Offene Updates nach Dringlichkeit (KEV/EPSS) …' }
+    if ($ui.MnuSwInstall) { $ui.MnuSwInstall.Header = 'Software installieren …' }
+    if ($ui.MnuSwUninstall) { $ui.MnuSwUninstall.Header = 'Software deinstallieren …' }
+    if ($ui.MnuDrivers) { $ui.MnuDrivers.Header = 'Treiber und BIOS (Dell: suchen/installieren) …' }
+    if ($ui.RunSteps) { $ui.RunSteps.Text = '     ① Scannen   →   ② Auswahl installieren   →   ③ Status prüfen      (dieser Computer)' }
+    $window.Title = "$((Get-DUEdition).Name) v$guiVersion – $env:COMPUTERNAME"
+    # Trennlinien aufräumen: keine doppelten, keine am Anfang/Ende eines Menüs
+    $stack = New-Object System.Collections.Stack; foreach ($t in @($ui.MainMenu.Items)) { $stack.Push($t) }
+    while ($stack.Count) {
+        $m = $stack.Pop(); if ($m -isnot [System.Windows.Controls.MenuItem]) { continue }
+        $prevSep = $true; $lastSep = $null
+        foreach ($it in @($m.Items)) {
+            if ($it -is [System.Windows.Controls.Separator]) { if ($prevSep) { $it.Visibility = 'Collapsed' } else { $it.Visibility = 'Visible'; $lastSep = $it; $prevSep = $true } }
+            elseif ($it.Visibility -eq 'Visible') { $prevSep = $false; $lastSep = $null; $stack.Push($it) }
+        }
+        if ($lastSep) { $lastSep.Visibility = 'Collapsed' }
+    }
+}
+if ($script:IsLokal) { try { Set-LokalMode } catch { Add-Log "Hinweis: Lokal-Modus: $(Get-ErrText $_)" } }
 
 $window.Add_Closing({
     if ($state.PS) {

@@ -354,7 +354,9 @@ function Get-DUDeviceHealth {
     if ($Cached) { if (-not (Test-Path $cp)) { throw 'Noch keine Geräteprüfung vorhanden: Get-DUDeviceHealth ohne -Cached ausführen.' }
         $j = Get-Content $cp -Raw -Encoding UTF8 | ConvertFrom-Json
         foreach ($f in @($j.Findings)) { if ($ComputerName -and $f.Computer -notin @($ComputerName | ForEach-Object { ($_ -split '\.')[0].ToUpper() })) { continue }; $f | Add-Member -NotePropertyName Geprueft -NotePropertyValue ([datetime]$j.Created) -Force; $f }; return }
+    $lokal = Test-DULokal
     if (-not $Data) {
+        if (-not $ComputerName -and $lokal) { $ComputerName = @($env:COMPUTERNAME) }   # Lokal-Update-Tool: nur dieser Computer
         if (-not $ComputerName) {
             $ctx = Get-DUAdContext
             $ComputerName = @(Search-DUAd -Base $ctx.Dn -Filter '(&(objectCategory=computer)(operatingSystem=Windows*)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))' -Props 'dNSHostName', 'name' | ForEach-Object { if ($_.dNSHostName) { [string]$_.dNSHostName } else { [string]$_.name } })
@@ -362,8 +364,9 @@ function Get-DUDeviceHealth {
         Write-DULog "Geräteprüfung: $(@($ComputerName).Count) Gerät(e) per WinRM …"
         $Data = @(Get-DUDeviceHealthData -ComputerName $ComputerName -Settings $set -Credential $Credential)
     }
-    $laps = Get-DUDeviceLapsAd -Name @($Data | ForEach-Object { ([string]$_.Name).ToUpper() })
+    $laps = if ($lokal) { @{} } else { Get-DUDeviceLapsAd -Name @($Data | ForEach-Object { ([string]$_.Name).ToUpper() }) }
     $find = @(Get-DUDeviceHealthFindings -Data $Data -Settings $set -Laps $laps)
+    if ($lokal) { $find = @(Update-DULokalDeviceFindings -Findings $find) }
     $order = @{ Rot = 0; Gelb = 1; Info = 2; 'Grün' = 3 }
     $find = @($find | Sort-Object Computer, @{ e = { if ($_.Bereich -eq 'Information') { -1 } else { $order[$_.Ampel] } } }, Id)
     # Bestehendes Ergebnis anderer Geräte behalten (Teilprüfung überschreibt nur die geprüften Geräte)

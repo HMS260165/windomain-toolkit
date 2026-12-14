@@ -15,7 +15,7 @@ param(
     [switch]$Scheduled
 )
 
-# DU-WORKER-VERSION: 3.6.1
+# DU-WORKER-VERSION: 3.6.2
 $WorkerVersion = '3.6.1'
 
 $ErrorActionPreference = 'Stop'
@@ -312,7 +312,7 @@ function Invoke-WindowsUpdatePhase {
             }
             elseif ($Cfg.ExcludeKB -and ($kbs | Where-Object { $Cfg.ExcludeKB -contains $_ })) { $skipReason = 'ExcludeKB' }
             elseif ($Cfg.ExcludeTitlePattern | Where-Object { $u.Title -like $_ }) { $skipReason = 'ExcludeTitlePattern' }
-            elseif ($Cfg.IncludeCategories -and -not ($cats | Where-Object { $Cfg.IncludeCategories -contains $_ })) { $skipReason = 'Category' }
+            elseif ($Cfg.IncludeCategories -and -not ($Cfg.IncludeDrivers -and [int]$u.Type -eq 2) -and -not ($cats | Where-Object { $Cfg.IncludeCategories -contains $_ })) { $skipReason = 'Category' }   # Treiber (Type 2) mit IncludeDrivers nicht an den Kategorien scheitern lassen
             elseif ($u.InstallationBehavior.CanRequestUserInput) { $skipReason = 'Interactive' }
             elseif ($Sel -and -not (@($Sel.WindowsUpdate) -contains $u.Title)) { $skipReason = 'NotSelected' }
             if ($isFeature -and -not $skipReason -and $Sel -and -not (@($Sel.WindowsUpdate) -contains $u.Title)) { $skipReason = 'NotSelected' }

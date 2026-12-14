@@ -10,6 +10,8 @@ $script:DUMonDocs = @{
     Veeam     = 'https://helpcenter.veeam.com/docs/agentforwindows/userguide/appendix_events.html'
     VeeamVbr  = 'https://helpcenter.veeam.com/docs/vbr/events/event_190.html'
     Vss       = 'https://learn.microsoft.com/en-us/windows-server/storage/file-server/volume-shadow-copy-service'
+    FileHistory = 'https://support.microsoft.com/windows/file-history-in-windows-5de0e203-ebae-05ab-db85-d5aa0a199255'
+    WinBackup = 'https://support.microsoft.com/windows/back-up-your-windows-pc-87a81f8a-78fa-456e-b521-ac0560e32338'
     Kev       = 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog'
 }
 
@@ -21,11 +23,14 @@ function Get-DUMonitorSettings([hashtable]$Config) {
 
 # ------------------------------ Zertifikate ------------------------------
 $script:CertStoreBlock = {
+    param([bool]$IncludeUser)
     $out = @()
-    foreach ($st in @('My', 'Remote Desktop', 'WebHosting')) {
-        $p = "Cert:\LocalMachine\$st"
+    $stores = @('My', 'Remote Desktop', 'WebHosting'); if ($IncludeUser) { $stores += 'Benutzer' }   # Lokal-Update-Tool: auch persönliche Zertifikate des angemeldeten Kontos
+    foreach ($st in $stores) {
+        $p = if ($st -eq 'Benutzer') { 'Cert:\CurrentUser\My' } else { "Cert:\LocalMachine\$st" }
         if (-not (Test-Path $p)) { continue }
         foreach ($c in @(Get-ChildItem $p -ErrorAction SilentlyContinue)) {
+            if ($st -eq 'Benutzer' -and -not $c.HasPrivateKey) { continue }
             $eku = @(); try { $eku = @($c.EnhancedKeyUsageList | ForEach-Object { [string]$_.FriendlyName }) } catch { }
             $tpl = ''; try { $ext = $c.Extensions | Where-Object { $_.Oid.Value -in '1.3.6.1.4.1.311.21.7', '1.3.6.1.4.1.311.20.2' } | Select-Object -First 1; if ($ext) { $tpl = ($ext.Format($false) -replace 'Template=', '' -split ',')[0] } } catch { }
             $isCa = $false; try { $bc = $c.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' } | Select-Object -First 1; if ($bc) { $isCa = [bool]$bc.CertificateAuthority } } catch { }
@@ -147,8 +152,10 @@ function Get-DUCertificateHealth {
     $cfg = Get-DUConfigOrDefault $Config $ConfigPath; $set = Get-DUMonitorSettings $cfg
     $sum = New-Object System.Collections.Generic.List[object]
     $S = { param($q, $typ, $amp, $txt) $sum.Add([pscustomobject]@{ Quelle = $q; Speicher = 'Übersicht'; Name = $typ; Aussteller = ''; Ablauf = ''; Tage = $null; Ampel = $amp; Empfehlung = $txt; Zweck = ''; Vorlage = ''; Fingerabdruck = ''; Doku = '' }) }
+    $lokal = Test-DULokal
     if (-not $Certs) {
         $Certs = @()
+        if ($lokal -and -not $ComputerName) { $ComputerName = @($env:COMPUTERNAME) }   # Lokal-Update-Tool: dieser Computer (Computer- und eigene Zertifikate)
         # 1) Server aus dem AD
         if (-not $ComputerName) {
             try {
@@ -157,8 +164,8 @@ function Get-DUCertificateHealth {
             } catch { & $S 'AD' 'Server' 'Gelb' "Server konnten nicht aus dem AD gelesen werden: $($_.Exception.Message)" }
         }
         if (@($ComputerName).Count) {
-            Write-DULog "Zertifikate: $(@($ComputerName).Count) Server per WinRM …"
-            foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:CertStoreBlock -Credential $Credential)) {
+            Write-DULog "Zertifikate: $(@($ComputerName).Count) $(if ($lokal) { 'Computer (lokal)' } else { 'Server per WinRM' }) …"
+            foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:CertStoreBlock -ArgumentList @([bool]$lokal) -Credential $Credential)) {
                 $n = ($r.ComputerName -split '\.')[0].ToUpper()
                 if (-not $r.Ok) { Write-DULog "$n : Zertifikate | FEHLER: $($r.Error)" 'WARN'; & $S $n 'Server (WinRM)' 'Gelb' "nicht geprüft: $($r.Error)"; continue }
                 $cs = @($r.Data | Where-Object { $_ })
@@ -170,8 +177,9 @@ function Get-DUCertificateHealth {
         if (-not $NoWeb) {
             if ($null -eq $WebTargets) {
                 $WebTargets = @()
-                if (-not $Doc) { try { $Doc = Get-DUDomainDoc -Cached -Config $cfg } catch { } }
-                if ($Doc) {
+                if (-not $Doc -and -not $lokal) { try { $Doc = Get-DUDomainDoc -Cached -Config $cfg } catch { } }
+                if ($lokal) { }
+                elseif ($Doc) {
                     foreach ($n in @(@($Doc.Network) | Where-Object { $_ -and $_.WebUrl })) {
                         foreach ($u in @(([string]$n.WebUrl) -split '\s+' | Where-Object { $_ -like 'https://*' })) {
                             $hp = ConvertTo-DUHostPort $u
@@ -204,7 +212,7 @@ function Get-DUCertificateHealth {
 
 # ------------------------------ Datensicherung ------------------------------
 $script:BackupBlock = {
-    $o = [ordered]@{ Name = $env:COMPUTERNAME; Wsb = $null; Veeam = @(); VeeamSvc = @(); Shadows = @(); Other = @(); Wbadmin = '' }
+    $o = [ordered]@{ Name = $env:COMPUTERNAME; Wsb = $null; Veeam = @(); VeeamSvc = @(); Shadows = @(); Other = @(); Wbadmin = ''; FileHistory = @(); ClientBackup = $null; OneDrive = @() }
     try {
         if (Get-Command Get-WBSummary -ErrorAction SilentlyContinue) {
             $s = Get-WBSummary -ErrorAction Stop
@@ -219,6 +227,30 @@ $script:BackupBlock = {
                 $o.Veeam += [pscustomobject]@{ Log = $ln; Time = $e.TimeCreated; Result = $res; Text = ($m -replace '\s+', ' ').Substring(0, [math]::Min(200, ($m -replace '\s+', ' ').Length)) }
             }
         } catch { }
+    }
+    # Arbeitsstationen (ab v5.2): Dateiversionsverlauf je Benutzerprofil, "Sichern und Wiederherstellen (Windows 7)" und OneDrive-Ordnersicherung
+    if ([int](Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).ProductType -eq 1) {
+        foreach ($u in @(Get-ChildItem -Path (Join-Path $env:SystemDrive 'Users') -Directory -Force -ErrorAction SilentlyContinue)) {
+            $cd = Join-Path $u.FullName 'AppData\Local\Microsoft\Windows\FileHistory\Configuration'
+            if (-not (Test-Path -LiteralPath $cd)) { continue }
+            $cf = Get-ChildItem -LiteralPath $cd -Filter 'Config*.xml' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            $cat = Get-ChildItem -LiteralPath $cd -Filter 'Catalog*.edb' -File -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            $tgt = ''; $en = $null
+            if ($cf) { try { $x = [IO.File]::ReadAllText($cf.FullName); if ($x -match '<TargetUrl>([^<]*)</TargetUrl>') { $tgt = $Matches[1] }; if ($x -match '<Enabled>(\d)</Enabled>') { $en = ($Matches[1] -eq '1') } } catch { } }
+            if ($cf) { $o.FileHistory += [pscustomobject]@{ User = $u.Name; Target = $tgt; Enabled = $en; Last = $(if ($cat) { $cat.LastWriteTime } else { $null }) } }
+        }
+        try {
+            $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Backup'; Id = 4, 5, 8, 9, 17, 22, 49, 50, 517, 521, 527, 528, 544, 545, 546, 561, 564, 612 } -MaxEvents 20 -ErrorAction Stop)
+            $ok = @($ev | Where-Object Id -eq 4 | Sort-Object TimeCreated -Descending)[0]
+            $o.ClientBackup = [pscustomobject]@{ LastSuccess = $(if ($ok) { $ok.TimeCreated } else { $null }); LastTime = $ev[0].TimeCreated; LastOk = ($ev[0].Id -eq 4) }
+        } catch { }
+        foreach ($k in @(Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue)) {
+            foreach ($a in @(Get-ChildItem (Join-Path $k.PSPath 'Software\Microsoft\OneDrive\Accounts') -ErrorAction SilentlyContinue)) {
+                $kfm = $null; try { $kfm = (Get-ItemProperty -LiteralPath $a.PSPath -ErrorAction Stop).KfmFoldersProtectedNow } catch { }
+                $mail = ''; try { $mail = [string](Get-ItemProperty -LiteralPath $a.PSPath -ErrorAction Stop).UserEmail } catch { }
+                if ($null -ne $kfm -and [int]$kfm -gt 0) { $o.OneDrive += "$($a.PSChildName)$(if ($mail) { " ($mail)" })" }
+            }
+        }
     }
     foreach ($sv in @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^Veeam' })) { $o.VeeamSvc += "$($sv.DisplayName) ($($sv.Status))" }
     foreach ($sv in @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^(obengine|AcronisAgent|AcrSch2Svc|MMS|BackupExec|Arcserve|CASAD2DWebSvc|UrBackup|Altaro|NovaBackup|cbbackup)' })) { $o.Other += "$($sv.DisplayName) ($($sv.Status))" }
@@ -263,13 +295,32 @@ function Get-DUBackupFindings {
             & $R 'B02' "Veeam ($($last.Log))" $amp "letzter Lauf $(([datetime]$last.Time).ToString('dd.MM.yyyy HH:mm')): $($last.Result)$(if ($lastOk) { ", letzte erfolgreiche $(([datetime]$lastOk.Time).ToString('dd.MM.yyyy HH:mm'))" })" $rec $doc
         }
         elseif (@($d.VeeamSvc).Count) { $found = $true; & $R 'B02' 'Veeam' 'Gelb' "Dienst vorhanden ($(@($d.VeeamSvc) -join ', ')), aber kein Auftragsende (Ereignis 190) im Protokoll" 'Prüfen, ob Sicherungsaufträge eingerichtet sind und laufen.' $script:DUMonDocs.Veeam }
+        foreach ($fh in @($d.FileHistory)) {
+            $found = $true; $h = 99999; try { if ($fh.Last) { $h = [int]($Now - [datetime]$fh.Last).TotalHours } } catch { }
+            $amp = 'Grün'; $rec = ''
+            if ($fh.Enabled -eq $false) { $amp = 'Gelb'; $rec = 'Dateiversionsverlauf ist eingerichtet, aber ausgeschaltet: in der Systemsteuerung wieder einschalten.' }
+            elseif ($h -gt [math]::Max($max, 7 * 24)) { $amp = 'Rot'; $rec = 'Letzte Sicherung des Dateiversionsverlaufs älter als 7 Tage: Sicherungslaufwerk angeschlossen? Systemsteuerung > Dateiversionsverlauf prüfen.' }
+            elseif ($h -gt $max) { $amp = 'Gelb'; $rec = "Letzte Sicherung älter als $max Stunden: Sicherungslaufwerk regelmäßig anschließen." }
+            & $R 'B06' "Dateiversionsverlauf ($($fh.User))" $amp "Ziel $(if ($fh.Target) { $fh.Target } else { '?' }), letzte Sicherung $(if ($fh.Last) { ([datetime]$fh.Last).ToString('dd.MM.yyyy HH:mm') } else { 'keine' })" $rec $script:DUMonDocs.FileHistory
+        }
+        if ($d.ClientBackup -and $d.ClientBackup.LastTime) {
+            $found = $true; $ls = $d.ClientBackup.LastSuccess; $h = if ($ls) { [int]($Now - [datetime]$ls).TotalHours } else { 99999 }
+            $amp = 'Grün'; $rec = ''
+            if ($h -gt [math]::Max($max, 7 * 24)) { $amp = 'Rot'; $rec = 'Letzte erfolgreiche Sicherung ("Sichern und Wiederherstellen") älter als 7 Tage: Zeitplan und Sicherungslaufwerk prüfen.' }
+            elseif (-not $d.ClientBackup.LastOk) { $amp = 'Gelb'; $rec = 'Letzter Lauf fehlgeschlagen: Ereignisprotokoll Microsoft-Windows-Backup prüfen.' }
+            & $R 'B07' 'Sichern und Wiederherstellen (Windows 7)' $amp "letzte erfolgreiche: $(if ($ls) { ([datetime]$ls).ToString('dd.MM.yyyy HH:mm') } else { 'keine' })" $rec $script:DUMonDocs.WinBackup
+        }
+        if (@($d.OneDrive).Count) { & $R 'B08' 'OneDrive-Ordnersicherung' 'Info' "Desktop/Dokumente/Bilder werden mit OneDrive synchronisiert: $(@($d.OneDrive) -join ', ')" 'Synchronisation ist keine vollständige Sicherung (Löschungen/Verschlüsselung werden mit übertragen) - zusätzlich eine Sicherung auf ein getrenntes Laufwerk einrichten.' $script:DUMonDocs.WinBackup }
         if (@($d.Other).Count) { $found = $true; & $R 'B03' 'Andere Sicherungssoftware' 'Info' (@($d.Other) -join ', ') 'Ergebnis in der jeweiligen Konsole prüfen (DomainUpdate wertet nur Windows Server-Sicherung und Veeam aus).' '' }
         foreach ($sh in @($d.Shadows)) {
             $h = 99999; try { $h = [int]($Now - [datetime]$sh.Last).TotalHours } catch { }
             $amp = 'Grün'; $rec = ''; if ($h -gt [int]$Settings.ShadowMaxHours) { $amp = 'Gelb'; $rec = "Letzte Schattenkopie älter als $($Settings.ShadowMaxHours) Stunden: Zeitplan der Schattenkopien (Vorgängerversionen) prüfen." }
             & $R 'B04' "Schattenkopien $($sh.Volume)" $amp "$($sh.Count) Kopien, letzte $(try { ([datetime]$sh.Last).ToString('dd.MM.yyyy HH:mm') } catch { '?' })" $rec $script:DUMonDocs.Vss
         }
-        if (-not $found) { & $R 'B05' 'Datensicherung erkannt' 'Rot' 'keine Windows Server-Sicherung, kein Veeam, keine bekannte Sicherungssoftware gefunden' 'Sicherung einrichten (z. B. Windows Server-Sicherung oder Veeam Agent) - Schattenkopien ersetzen keine Sicherung.' $script:DUMonDocs.Wsb }
+        if (-not $found) {
+            if (Test-DULokal) { & $R 'B05' 'Datensicherung erkannt' 'Rot' 'kein Dateiversionsverlauf, keine Windows-Sicherung, kein Veeam, keine bekannte Sicherungssoftware gefunden' 'Sicherung auf ein externes Laufwerk oder NAS einrichten (z. B. Dateiversionsverlauf oder Veeam Agent Free) und das Laufwerk danach trennen - Schattenkopien und OneDrive-Synchronisation ersetzen keine Sicherung.' $script:DUMonDocs.FileHistory }
+            else { & $R 'B05' 'Datensicherung erkannt' 'Rot' 'keine Windows Server-Sicherung, kein Veeam, keine bekannte Sicherungssoftware gefunden' 'Sicherung einrichten (z. B. Windows Server-Sicherung oder Veeam Agent) - Schattenkopien ersetzen keine Sicherung.' $script:DUMonDocs.Wsb }
+        }
     }
 }
 function Get-DUBackupHealth {
@@ -280,6 +331,7 @@ function Get-DUBackupHealth {
     [CmdletBinding()] param([string[]]$ComputerName, [string]$ConfigPath, [hashtable]$Config, [pscredential]$Credential, [object[]]$Data)
     $cfg = Get-DUConfigOrDefault $Config $ConfigPath; $set = Get-DUMonitorSettings $cfg
     if (-not $Data) {
+        if (-not $ComputerName -and (Test-DULokal)) { $ComputerName = @($env:COMPUTERNAME) }   # Lokal-Update-Tool: nur dieser Computer
         if (-not $ComputerName) {
             $ctx = Get-DUAdContext
             $ComputerName = @(Search-DUAd -Base $ctx.Dn -Filter '(&(objectCategory=computer)(operatingSystem=*Server*)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))' -Props 'dNSHostName', 'name' | ForEach-Object { if ($_.dNSHostName) { [string]$_.dNSHostName } else { [string]$_.name } } | Where-Object { $_ } | Sort-Object -Unique)
