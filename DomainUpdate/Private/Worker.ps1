@@ -15,8 +15,8 @@ param(
     [switch]$Scheduled
 )
 
-# DU-WORKER-VERSION: 3.4.0
-$WorkerVersion = '3.4.0'
+# DU-WORKER-VERSION: 3.5.0
+$WorkerVersion = '3.5.0'
 
 $ErrorActionPreference = 'Stop'
 $suffix     = if ($Scheduled) { '-scheduled' } else { '' }
@@ -256,11 +256,40 @@ function Invoke-WindowsUpdatePhase {
                 try {
                     $inst = $session.CreateUpdateInstaller()
                     $inst.Updates = $one
-                    $res = $inst.Install()
+                    # Läuft gerade eine andere Installation (Windows Update im Hintergrund, Defender, MSI)? Dann warten statt scheitern.
+                    $retries = 0
+                    while ($true) {
+                        $waited = 0
+                        while ($inst.IsBusy -and $waited -lt 900) {
+                            if ($waited -eq 0) { Write-WLog 'WU: eine andere Installation läuft, warte (max. 15 min) ...' 'WARN' }
+                            Set-WStatus ([int]((($i + 0.5) / $n) * 100)) ("WU {0}/{1} wartet auf andere Installation: {2}" -f ($i + 1), $n, $u.Title)
+                            Start-Sleep -Seconds 30; $waited += 30
+                        }
+                        $res = $inst.Install()
+                        $r = $res.GetUpdateResult(0)
+                        $hr = '0x{0:X8}' -f $r.HResult
+                        # 0x80240009 = WU_E_OPERATIONINPROGRESS, 0x80240016 = WU_E_INSTALL_NOT_ALLOWED (andere Installation aktiv)
+                        if ($r.ResultCode -notin 2, 3 -and $hr -in '0x80240009', '0x80240016' -and $retries -lt 3) {
+                            $retries++
+                            Write-WLog "WU: $hr (andere Installation aktiv), Versuch $retries von 3 in 60 s erneut." 'WARN'
+                            Start-Sleep -Seconds 60; continue
+                        }
+                        break
+                    }
                     if ($res.RebootRequired) { $out.RebootRequired = $true }
-                    $r = $res.GetUpdateResult(0)
                     $e.Result = $codes[[int]$r.ResultCode]
-                    if ($r.HResult -ne 0) { $e.Result += (' (0x{0:X8})' -f $r.HResult) }
+                    if ($r.HResult -ne 0) {
+                        $why = switch ($hr) {
+                            '0x80240009' { ' andere Installation lief, später erneut' }
+                            '0x80240016' { ' andere Installation lief oder Neustart ausstehend' }
+                            '0x80070070' { ' zu wenig Speicherplatz' }
+                            '0x800F081F' { ' Komponentenspeicher beschädigt (DISM /RestoreHealth)' }
+                            '0x80073712' { ' Komponentenspeicher beschädigt (DISM /RestoreHealth)' }
+                            '0x80240017' { ' Update gilt nicht für dieses System' }
+                            default      { '' }
+                        }
+                        $e.Result += " ($hr$why)"
+                    }
                     if ($r.ResultCode -in 2, 3) { $out.Installed++ } else { $out.Failed++ }
                 }
                 catch { $e.Result = "Failed ($($_.Exception.Message))"; $out.Failed++ }
@@ -279,15 +308,177 @@ function Invoke-WindowsUpdatePhase {
 # ---------------------------------------------------------------------------
 # winget (Third-Party)
 # ---------------------------------------------------------------------------
+# winget-Rückgabecodes (Quelle: github.com/microsoft/winget-cli doc/windows/package-manager/winget/returnCodes.md)
+# Klasse: Ok | OkReboot | OkNoChange | Retry | Reset (Quellen zurücksetzen, dann wiederholen) | Scope (ohne --scope machine wiederholen) | Fail
+$script:WingetCodes = @{
+    0x8A15002B = @('OkNoChange', 'kein anwendbares Update (bereits aktuell)')
+    0x8A150061 = @('OkNoChange', 'bereits installiert')
+    0x8A15010D = @('OkNoChange', 'eine andere Version ist bereits installiert')
+    0x8A15010E = @('OkNoChange', 'eine neuere Version ist bereits installiert')
+    0x8A15004F = @('OkNoChange', 'verfügbare Version ist nicht neuer als die installierte')
+    0x8A150109 = @('OkReboot',   'Neustart nötig, um die Installation abzuschließen')
+    0x8A15010B = @('OkReboot',   'Installer startet den PC zum Abschließen neu')
+    0x8A150102 = @('Retry',      'eine andere Installation läuft gerade')
+    0x8A150008 = @('Retry',      'Download des Installers fehlgeschlagen')
+    0x8A15002E = @('Retry',      'Download unvollständig (Größe stimmt nicht)')
+    0x8A15006B = @('Retry',      'Download der Abhängigkeiten fehlgeschlagen')
+    0x8A15006D = @('Retry',      'benötigter Dienst ist beschäftigt oder nicht verfügbar')
+    0x8A150107 = @('Retry',      'keine Internetverbindung')
+    0x8A150040 = @('Retry',      'Lesefehler beim Download')
+    0x8A150045 = @('Reset',      'winget-Quelle lässt sich nicht öffnen')
+    0x8A15004B = @('Reset',      'eine oder mehrere winget-Quellen lassen sich nicht öffnen')
+    0x8A15000F = @('Reset',      'Daten der winget-Quelle fehlen')
+    0x8A15000A = @('Reset',      'Index der winget-Quelle ist beschädigt')
+    0x8A15000B = @('Reset',      'Konfiguration der winget-Quellen ist beschädigt')
+    0x8A15003F = @('Reset',      'Daten der winget-Quelle beschädigt')
+    0x8A150010 = @('Scope',      'kein passender Installer für dieses System/diesen Bereich')
+    0x8A150059 = @('Scope',      'Argument wird vom Paket nicht unterstützt')
+    0x8A150112 = @('Scope',      'ungültiger Parameter für den Installer')
+    0x8A150101 = @('Fail',       'Programm läuft gerade beim Benutzer: schließen lassen und erneut versuchen')
+    0x8A150103 = @('Fail',       'Dateien sind in Benutzung: Programm schließen lassen und erneut versuchen')
+    0x8A150111 = @('Fail',       'Programm wird von einer anderen Anwendung verwendet')
+    0x8A15010A = @('Fail',       'vor der Installation ist ein Neustart nötig')
+    0x8A150105 = @('Fail',       'Datenträger voll')
+    0x8A150106 = @('Fail',       'zu wenig Arbeitsspeicher')
+    0x8A150104 = @('Fail',       'Abhängigkeit fehlt auf diesem System')
+    0x8A150110 = @('Fail',       'Abhängigkeiten konnten nicht installiert werden')
+    0x8A150014 = @('Fail',       'Paket nicht gefunden (winget-Id prüfen)')
+    0x8A150016 = @('Fail',       'mehrere Pakete passen (exakte winget-Id angeben)')
+    0x8A150011 = @('Fail',       'Prüfsumme des Installers passt nicht (Paket beim Hersteller geändert, später erneut versuchen)')
+    0x8A15010F = @('Fail',       'durch Richtlinie der Organisation blockiert')
+    0x8A15003A = @('Fail',       'durch Gruppenrichtlinie blockiert (winget-Richtlinien prüfen)')
+    0x8A150056 = @('Fail',       'Installer verweigert die Ausführung als Administrator/SYSTEM (nur benutzerweise installierbar)')
+    0x8A150068 = @('Fail',       'Paket ist angeheftet (winget pin), Upgrade gesperrt')
+    0x8A150050 = @('Fail',       'installierte Version unbekannt, Upgrade nur mit "Erzwingen"')
+    0x8A150019 = @('Fail',       'winget verlangt Administratorrechte')
+    0x8A150041 = @('Fail',       'Paketvereinbarung nicht angenommen')
+    0x8A150046 = @('Fail',       'Quellvereinbarung nicht angenommen')
+    0x8A150049 = @('Fail',       'MSI-Installation fehlgeschlagen')
+    0x8A150115 = @('Fail',       'Installer meldet einen eigenen Fehler')
+    0x8A150108 = @('Fail',       'Installer-Fehler, Hersteller kontaktieren')
+    0x8A150113 = @('Fail',       'Paket wird von diesem System nicht unterstützt')
+    0x8A150114 = @('Fail',       'Installer unterstützt kein Upgrade der vorhandenen Version')
+    0x8A15010C = @('Fail',       'Installation abgebrochen')
+}
+
+function ConvertTo-WU32([int64]$N) { if ($N -lt 0) { $N + 4294967296 } else { $N } }   # Exitcodes als vorzeichenlose Zahl vergleichen
+function Get-WingetCodeInfo([int64]$Code) {
+    $key = ConvertTo-WU32 $Code
+    $hex = '0x{0:X8}' -f $key
+    if ($Code -eq 0)          { return [pscustomobject]@{ Class = 'Ok'; Text = 'erfolgreich'; Hex = $hex } }
+    if ($Code -in 3010, 1641) { return [pscustomobject]@{ Class = 'OkReboot'; Text = 'Neustart nötig'; Hex = $hex } }
+    if ($Code -eq 1618)       { return [pscustomobject]@{ Class = 'Retry'; Text = 'eine andere MSI-Installation läuft gerade'; Hex = $hex } }
+    if ($Code -eq -1)         { return [pscustomobject]@{ Class = 'Fail'; Text = 'Zeitüberschreitung: Installer hängt (wartet vermutlich auf eine Eingabe) und wurde beendet'; Hex = 'Timeout' } }
+    if ($Code -eq -2)         { return [pscustomobject]@{ Class = 'Fail'; Text = 'winget konnte nicht gestartet werden'; Hex = 'Start' } }
+    if ($key -eq 3221225781)  { return [pscustomobject]@{ Class = 'Fail'; Text = 'winget startet im SYSTEM-Kontext nicht (Laufzeitbibliothek fehlt, App-Installer aktualisieren)'; Hex = $hex } }   # 0xC0000135
+    foreach ($k in $script:WingetCodes.Keys) {
+        if ((ConvertTo-WU32 $k) -eq $key) { $v = $script:WingetCodes[$k]; return [pscustomobject]@{ Class = $v[0]; Text = $v[1]; Hex = $hex } }
+    }
+    [pscustomobject]@{ Class = 'Fail'; Text = 'Fehler'; Hex = $hex }
+}
+
+function Test-WingetExe([string]$Path) {
+    # Startet winget.exe testweise; im SYSTEM-Kontext kann eine ältere/kaputte Version mit 0xC0000135 abbrechen
+    try {
+        $v = & $Path --version 2>&1 | Select-Object -First 1
+        if ($LASTEXITCODE -eq 0 -and "$v" -match 'v?\d+\.\d+') { return "$v".Trim() }
+    } catch { }
+    $null
+}
+
 function Get-WingetPath {
+    $cand = @()
     $cmd = Get-Command winget.exe -ErrorAction SilentlyContinue
-    if ($cmd) { return $cmd.Source }
-    # Im SYSTEM-Kontext liegt winget nicht im PATH -> direkt im WindowsApps-Ordner suchen
-    $cand = Get-ChildItem "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue |
-        Sort-Object { [version]($_.Directory.Name -split '_')[1] } -Descending |
-        Select-Object -First 1
-    if ($cand) { return $cand.FullName }
+    if ($cmd -and $cmd.Source -notlike '*\Microsoft\WindowsApps\winget.exe') { $cand += $cmd.Source }
+    # Im SYSTEM-Kontext liegt winget nicht im PATH -> direkt im WindowsApps-Ordner suchen (neueste zuerst)
+    $cand += @(Get-ChildItem "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue |
+        Sort-Object { $v = $null; if ([version]::TryParse(($_.Directory.Name -split '_')[1], [ref]$v)) { $v } else { [version]'0.0' } } -Descending |
+        ForEach-Object FullName)
+    if ($cmd) { $cand += $cmd.Source }
+    $script:WingetVersion = ''
+    foreach ($p in @($cand | Select-Object -Unique)) {
+        $ver = Test-WingetExe $p
+        if ($ver) { $script:WingetVersion = $ver; return $p }
+        Write-WLog "winget unter $p startet nicht, versuche nächste Version." 'WARN'
+    }
+    if ($cand) { $script:WingetMissingReason = 'winget vorhanden, startet aber im SYSTEM-Kontext nicht (App-Installer über Microsoft Store oder Repair-WinGetPackageManager -AllUsers aktualisieren)' }
+    else { $script:WingetMissingReason = 'winget nicht gefunden: App-Installer ist für diesen PC nicht bereitgestellt (Microsoft Store > App-Installer aktualisieren)' }
     return $null
+}
+
+function Invoke-WWinget {
+    # Ruft winget mit Zeitlimit auf, fängt die Ausgabe für das Log ab. Code -1 = Zeitüberschreitung (Prozessbaum beendet)
+    param([string[]]$Arguments, [int]$TimeoutMinutes = 30)
+    $tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $so = Join-Path $WorkDir "winget-$tag.out"; $se = Join-Path $WorkDir "winget-$tag.err"
+    $argLine = ($Arguments | ForEach-Object { if ($_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
+    $code = $null; $timedOut = $false
+    try {
+        $p = Start-Process -FilePath $script:Winget -ArgumentList $argLine -NoNewWindow -PassThru -RedirectStandardOutput $so -RedirectStandardError $se
+        $null = $p.Handle   # sonst ist ExitCode nach dem Ende ggf. leer
+        if (-not $p.WaitForExit([int][math]::Max(1, $TimeoutMinutes) * 60000)) {
+            $timedOut = $true
+            & taskkill.exe /PID $p.Id /T /F 2>&1 | Out-Null
+            $code = -1
+        }
+        else { $p.WaitForExit(); $code = $p.ExitCode }
+    }
+    catch { $code = -2; Set-Content -Path $se -Value $_.Exception.Message -Encoding UTF8 -ErrorAction SilentlyContinue }
+    $lines = @()
+    foreach ($f in $so, $se) {
+        if (Test-Path $f) {
+            $lines += @(Get-Content -LiteralPath $f -Encoding UTF8 -ErrorAction SilentlyContinue | ForEach-Object { ($_ -split "`r")[-1].Trim() } |
+                Where-Object { $_ -and $_ -notmatch '^[-\\|/]$' -and $_ -notmatch '[▀-▟]' })
+            Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if ($null -eq $code) { $code = -2 }
+    [pscustomobject]@{ Code = [int64]$code; Lines = $lines; TimedOut = $timedOut }
+}
+
+function Reset-WWingetSource {
+    Write-WLog 'winget: setze Quellen zurück (source reset --force) und lade sie neu.' 'WARN'
+    & $script:Winget source reset --force --disable-interactivity *> $null
+    & $script:Winget source update --disable-interactivity *> $null
+}
+
+function Invoke-WWingetAction {
+    # Installation/Upgrade mit Wiederholung bei vorübergehenden Fehlern und klarer Fehlermeldung
+    param([string[]]$WgArgs, [string]$Id, $Cfg)
+    $max = if ($null -ne $Cfg.Retries) { [int]$Cfg.Retries } else { 2 }
+    $tmo = if ($Cfg.TimeoutMinutes) { [int]$Cfg.TimeoutMinutes } else { 30 }
+    $didReset = $false
+    $try = 0
+    while ($true) {
+        $try++
+        $r = Invoke-WWinget -Arguments $WgArgs -TimeoutMinutes $tmo
+        $info = Get-WingetCodeInfo $r.Code
+        if ($info.Class -notin 'Retry', 'Reset' -or $try -gt $max) { break }
+        if ($info.Class -eq 'Reset' -and -not $didReset) { Reset-WWingetSource; $didReset = $true }
+        $wait = if ($r.Code -eq 1618 -or $info.Hex -eq '0x8A150102') { 60 * $try } else { 20 * $try }
+        Write-WLog "winget: $Id Versuch $try fehlgeschlagen ($($info.Hex) $($info.Text)), neuer Versuch in $wait s." 'WARN'
+        Set-WStatus 50 "winget: $Id wartet $wait s ($($info.Text))"
+        Start-Sleep -Seconds $wait
+    }
+    if ($info.Class -notlike 'Ok*') {
+        $tail = @($r.Lines | Select-Object -Last 12)
+        if ($tail) { Write-WLog "winget-Ausgabe ($Id): $($tail -join ' | ')" 'WARN' }
+    }
+    [pscustomobject]@{ Code = $r.Code; Info = $info; Tries = $try; Lines = $r.Lines }
+}
+
+function Format-WingetResult($A) {
+    switch ($A.Info.Class) {
+        'Ok'         { 'Succeeded' }
+        'OkReboot'   { 'Succeeded (Neustart nötig)' }
+        'OkNoChange' { "Succeeded ($($A.Info.Text))" }
+        default      { "Failed ($($A.Info.Hex) $($A.Info.Text)$(if ($A.Tries -gt 1) { ", $($A.Tries) Versuche" }))" }
+    }
+}
+
+function Test-WingetInstalled([string]$Id, [string[]]$Common) {
+    $null = & $script:Winget list --id $Id --exact @Common 2>&1
+    $LASTEXITCODE -eq 0
 }
 
 function ConvertFrom-WingetTable {
@@ -326,18 +517,36 @@ function ConvertFrom-WingetTable {
 
 function Invoke-WingetPhase {
     param($Cfg, [bool]$ScanOnly, $Sel)
-    $out = [ordered]@{ Available = $false; Found = 0; Upgraded = 0; Installed = 0; Failed = 0; Packages = @(); Error = $null }
+    $out = [ordered]@{ Available = $false; Version = ''; Found = 0; Upgraded = 0; Installed = 0; Failed = 0; RebootRequired = $false; Packages = @(); Error = $null }
     try {
-        $winget = Get-WingetPath
-        if (-not $winget) { $out.Error = 'winget nicht gefunden'; Write-WLog $out.Error 'WARN'; return $out }
-        $out.Available = $true
+        $script:Winget = Get-WingetPath
+        $winget = $script:Winget
+        if (-not $winget) { $out.Error = $script:WingetMissingReason; Write-WLog $out.Error 'WARN'; return $out }
+        $out.Available = $true; $out.Version = $script:WingetVersion
         [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
         $common = @('--accept-source-agreements', '--disable-interactivity')
 
-        Write-WLog "winget: $winget"
+        Write-WLog "winget: $winget ($($script:WingetVersion))"
         & $winget source update @('--disable-interactivity') *> $null
-        $raw = & $winget upgrade --source winget @common 2>&1 | ForEach-Object { "$_" }
+        if ($LASTEXITCODE -ne 0) {
+            Write-WLog ("winget: Quellen-Update meldet {0}" -f (Get-WingetCodeInfo $LASTEXITCODE).Hex) 'WARN'
+            Reset-WWingetSource
+        }
+        $raw = @(& $winget upgrade --source winget @common 2>&1 | ForEach-Object { "$_" })
+        $listCode = $LASTEXITCODE
         $pkgs = @(ConvertFrom-WingetTable -Lines $raw)
+        if (-not $pkgs -and $listCode -ne 0 -and (Get-WingetCodeInfo $listCode).Class -in 'Reset', 'Retry') {
+            # Quelle defekt/nicht erreichbar: einmal zurücksetzen und erneut suchen (statt still "0 Updates" zu melden)
+            Reset-WWingetSource
+            $raw = @(& $winget upgrade --source winget @common 2>&1 | ForEach-Object { "$_" })
+            $listCode = $LASTEXITCODE
+            $pkgs = @(ConvertFrom-WingetTable -Lines $raw)
+        }
+        if (-not $pkgs -and $listCode -ne 0 -and (Get-WingetCodeInfo $listCode).Class -ne 'OkNoChange' -and (ConvertTo-WU32 $listCode) -ne (ConvertTo-WU32 0x8A150014)) {
+            $ci = Get-WingetCodeInfo $listCode
+            $out.Error = "winget-Suche fehlgeschlagen ($($ci.Hex) $($ci.Text))"
+            Write-WLog "$($out.Error): $((@($raw | Where-Object { $_.Trim() }) | Select-Object -Last 6) -join ' | ')" 'ERROR'
+        }
 
         $k = 0
         foreach ($p in $pkgs) {
@@ -355,17 +564,22 @@ function Invoke-WingetPhase {
                 Set-WStatus ([int](($k - 1) / [math]::Max(1, $pkgs.Count) * 100)) ("winget {0}/{1}: {2} {3} -> {4}" -f $k, $pkgs.Count, $p.Name, $p.Version, $p.Available)
                 Write-WLog "winget: upgrade $($p.Id) $($p.Version) -> $($p.Available)"
                 $code = Install-WWingetFromCache $p.Id $p.Available
-                if ($null -ne $code -and $code -in 0, 1641, 3010) { $entry.Source = 'Server-Cache'; $code = 0 }
+                if ($null -ne $code -and $code -in 0, 1641, 3010) {
+                    $entry.Source = 'Server-Cache'
+                    $a = [pscustomobject]@{ Code = $code; Info = (Get-WingetCodeInfo $code); Tries = 1 }
+                }
                 else {
                     if ($null -ne $code) { Write-WLog "Cache-Installation $($p.Id) Exitcode $code, versuche winget direkt." 'WARN' }
                     $wgArgs = @('upgrade', '--id', $p.Id, '--exact', '--source', 'winget', '--silent',
                               '--accept-package-agreements') + $common
                     if ($Cfg.Force) { $wgArgs += '--force' }
-                    $null = & $winget @wgArgs 2>&1
-                    $code = $LASTEXITCODE; $entry.Source = 'Internet'
+                    $a = Invoke-WWingetAction -WgArgs $wgArgs -Id $p.Id -Cfg $Cfg
+                    $entry.Source = 'Internet'
                 }
-                if ($code -eq 0) { $entry.Result = 'Succeeded'; $out.Upgraded++ }
-                else { $entry.Result = ('Failed (0x{0:X8})' -f $code); $out.Failed++ }
+                $entry.Result = Format-WingetResult $a
+                if ($a.Info.Class -eq 'OkReboot') { $out.RebootRequired = $true }
+                if ($a.Info.Class -like 'Ok*') { $out.Upgraded++ } else { $out.Failed++ }
+                Write-WLog "winget: $($p.Id) -> $($entry.Result)" $(if ($a.Info.Class -like 'Ok*') { 'INFO' } else { 'ERROR' })
             }
             $out.Packages += $entry
         }
@@ -374,8 +588,14 @@ function Invoke-WingetPhase {
         foreach ($id in @($Cfg.InstallIds)) {
             if (-not $id) { continue }
             if ($Sel -and -not (@($Sel.Winget) -contains $id)) { continue }
-            $null = & $winget list --id $id --exact @common 2>&1
-            if ($LASTEXITCODE -eq 0) { continue }   # bereits installiert -> Upgrade-Pfad oben
+            if (@($out.Packages | Where-Object { $_.Id -eq $id -and $_.Action -ne 'Skipped' })) { continue }   # schon über den Upgrade-Pfad bearbeitet
+            if (Test-WingetInstalled $id $common) {
+                # bereits installiert und aktuell: sichtbar melden statt still zu übergehen
+                $out.Packages += [ordered]@{ Name = $id; Id = $id; Version = ''; Available = ''
+                    Action = if ($ScanOnly) { 'Present' } else { 'Install' }; Result = if ($ScanOnly) { '' } else { 'Succeeded (bereits installiert und aktuell)' }; Source = '' }
+                Write-WLog "winget: $id ist bereits installiert und aktuell."
+                continue
+            }
             $entry = [ordered]@{
                 Name = $id; Id = $id; Version = ''; Available = 'latest'
                 Action = if ($ScanOnly) { 'Missing' } else { 'Install' }; Result = ''; Source = ''
@@ -384,22 +604,31 @@ function Invoke-WingetPhase {
                 Set-WStatus 90 "winget: installiere $id"
                 Write-WLog "winget: install $id"
                 $code = Install-WWingetFromCache $id 'latest'
-                if ($null -ne $code -and $code -in 0, 1641, 3010) { $entry.Source = 'Server-Cache'; $code = 0 }
+                if ($null -ne $code -and $code -in 0, 1641, 3010) {
+                    $entry.Source = 'Server-Cache'
+                    $a = [pscustomobject]@{ Code = $code; Info = (Get-WingetCodeInfo $code); Tries = 1 }
+                }
                 else {
                     if ($null -ne $code) { Write-WLog "Cache-Installation $id Exitcode $code, versuche winget direkt." 'WARN' }
                     $wgArgs = @('install', '--id', $id, '--exact', '--source', 'winget', '--silent',
                               '--scope', 'machine', '--accept-package-agreements') + $common
-                    $null = & $winget @wgArgs 2>&1
-                    $code = $LASTEXITCODE
-                    if ($code -ne 0) {
+                    $a = Invoke-WWingetAction -WgArgs $wgArgs -Id $id -Cfg $Cfg
+                    if ($a.Info.Class -eq 'Scope') {
                         # nicht jedes Paket unterstützt --scope machine
-                        $null = & $winget @($wgArgs | Where-Object { $_ -notin '--scope', 'machine' }) 2>&1
-                        $code = $LASTEXITCODE
+                        Write-WLog "winget: $id ohne --scope machine erneut ($($a.Info.Text))." 'WARN'
+                        $a = Invoke-WWingetAction -WgArgs @($wgArgs | Where-Object { $_ -notin '--scope', 'machine' }) -Id $id -Cfg $Cfg
                     }
                     $entry.Source = 'Internet'
                 }
-                if ($code -eq 0) { $entry.Result = 'Succeeded'; $out.Installed++ }
-                else { $entry.Result = ('Failed (0x{0:X8})' -f $code); $out.Failed++ }
+                if ($a.Info.Class -notlike 'Ok*' -and (Test-WingetInstalled $id $common)) {
+                    # Installer meldet Fehler, Paket ist aber da (häufig bei EXE-Installern mit eigenem Rückgabecode)
+                    Write-WLog "winget: $id meldet $($a.Info.Hex), ist laut 'winget list' aber installiert." 'WARN'
+                    $a = [pscustomobject]@{ Code = 0; Info = [pscustomobject]@{ Class = 'OkNoChange'; Text = "installiert, Installer meldete $($a.Info.Hex)"; Hex = $a.Info.Hex }; Tries = $a.Tries }
+                }
+                $entry.Result = Format-WingetResult $a
+                if ($a.Info.Class -eq 'OkReboot') { $out.RebootRequired = $true }
+                if ($a.Info.Class -like 'Ok*') { $out.Installed++ } else { $out.Failed++ }
+                Write-WLog "winget: $id -> $($entry.Result)" $(if ($a.Info.Class -like 'Ok*') { 'INFO' } else { 'ERROR' })
             }
             $out.Packages += $entry
         }
@@ -519,7 +748,7 @@ try {
         $result.Inventory = @(Get-SoftwareInventory)
     }
 
-    $result.RebootRequired = ($result.WindowsUpdate -and $result.WindowsUpdate.RebootRequired) -or (Test-PendingReboot)
+    $result.RebootRequired = ($result.WindowsUpdate -and $result.WindowsUpdate.RebootRequired) -or ($result.Winget -and $result.Winget.RebootRequired) -or (Test-PendingReboot)
 }
 catch {
     $result.FatalError = $_.Exception.Message

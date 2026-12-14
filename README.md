@@ -72,6 +72,7 @@ DomainUpdate\
 │  ├─ Sicherheitsvorlagen.cmd        Defender, Microsoft 365 Apps, Edge, Chrome per GPO: prüfen, setzen, ADMX
 │  └─ Laufwerke.cmd                  Laufwerkszuordnungen: Bestand, ändern, anlegen, entfernen, Vorschläge, Bericht
 ├─ Einrichtung\
+│  ├─ Client-Pruefung.cmd            Clients prüfen und reparieren, Worker neu installieren oder per GPO verteilen
 │  ├─ WinRM-GPO-Erstellen.cmd        GPO anlegen, die WinRM auf den Clients einschaltet
 │  ├─ WinRM-Aktivieren.cmd           WinRM sofort auf DIESEM Rechner einschalten (fragt nach Server-IP)
 │  ├─ WinRM-Diagnose.cmd             WinRM auf DIESEM Rechner prüfen
@@ -234,7 +235,14 @@ Normalerweise kopiert jeder Push-Lauf den Worker kurz auf den Client. Zusätzlic
 4. Die Clients installieren beim Start den Worker, aktualisieren ihn, sobald eine neue Version auf der Freigabe liegt, und legen ihre Ergebnisse als `<Computer>.json` in `Results` ab.
 5. GUI **Ergebnisse von Freigabe** oder `Import-DUResult` erstellt daraus den Report. Clients ohne Ergebnis in den letzten 14 Tagen erscheinen als *Stale/Veraltet*.
 
-Neue Version ausrollen: Paket neu veröffentlichen (Weg B) oder **Verteilen / aktualisieren** klicken (Weg A).
+**Weg C – automatisch per Gruppenrichtlinie, repariert sich selbst (ab v5.0.4, empfohlen)**
+Menü *Einrichtung › Worker › Automatisch per Gruppenrichtlinie verteilen* bzw. `Einrichtung\Client-Pruefung.cmd` (Option G) oder `Enable-DUWorkerGpo -TargetOU 'OU=Computer,DC=contoso,DC=local'`.
+1. Das Client-Paket kommt auf `Deployment.PackageShare`. Ist dort nichts eingetragen, legt das Tool die Freigabe `DomainUpdate-Client$` (Ordner `C:\DomainUpdate-Client`, Domänencomputer: Lesen) an und trägt sie in die Konfiguration ein (nur diese eine Zeile, mit Sicherung).
+2. GPO **DomainUpdate - Worker verteilen** mit zwei Aufgaben als SYSTEM: einmalig sofort beim nächsten Gruppenrichtlinien-Update und dauerhaft 5 Minuten nach jedem Start sowie täglich (zufällig verzögert). `Install-DUClient.ps1` ist dabei idempotent: Ist alles aktuell, passiert nichts. Fehlt der Worker, ist er veraltet oder beschädigt, fehlt der Task oder ist er deaktiviert, wird repariert.
+3. Kein WinRM nötig. Nach einem Toolkit-Update reicht *Paket auf Freigabe legen*, dann holen sich die Clients die neue Version selbst.
+4. Protokoll am Client: `C:\ProgramData\DomainUpdate-Setup\install.log`.
+
+Neue Version ausrollen: Paket neu veröffentlichen (Weg B und C) oder **Verteilen / aktualisieren** klicken (Weg A).
 
 ## Grafische Oberfläche (ab v3.0)
 
@@ -566,6 +574,19 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.0.4: Zuverlässige Installation auf den Clients
+
+**Warum Installationen bisher oft nicht ankamen:** Vor der Installation wurde jeder Rechner, auf dem gerade irgendeine Installation lief, komplett ausgelassen. Direkt nach einem Scan läuft unter Windows 11 fast immer kurz der Windows-Modulinstaller (TiWorker) oder ein Defender-Update, deshalb hieß es dann bei allen Zeilen „ausgelassen (Installation lief)“. Das ist behoben:
+
+- **Warten statt auslassen:** bis zu 5 Minuten (`Execution.BusyWaitMinutes`), alle 30 s neu prüfen. TiWorker/DISM sind nur noch Hinweise. Bleibt ein Rechner beschäftigt, steht der Grund in der Ergebniszeile.
+- **Windows Update** wartet, solange der Windows-Installer beschäftigt ist (max. 15 Minuten), und wiederholt bei `0x80240009`/`0x80240016` (andere Installation aktiv) bis zu dreimal. Bekannte Fehlercodes bekommen einen Klartext.
+- **winget (Worker v3.5.0):** jedes Paket mit Zeitlimit (`Winget.TimeoutMinutes`, Standard 30, hängende Installer werden beendet) und Wiederholung bei vorübergehenden Fehlern (`Winget.Retries`, Standard 2: andere Installation läuft, Download, Quelle). Defekte winget-Quellen werden automatisch zurückgesetzt. „Bereits installiert“, „kein Update anwendbar“ und „Neustart nötig“ zählen nicht mehr als Fehler. Fehler stehen mit Code und Klartext im Ergebnis, die letzten Zeilen der winget-Ausgabe im `worker.log`. Startet winget im SYSTEM-Kontext nicht (z. B. `0xC0000135`), nimmt der Worker die nächste installierte Version. Scheitert die winget-Suche, meldet der Lauf das, statt still „0 Updates“ zu zeigen. Software, die schon installiert und aktuell ist, erscheint als erfolgreich.
+- **Worker verteilen:** automatische Wiederholung bei vorübergehenden Fehlern (`Execution.InstallRetries`, Standard 2, Wartezeit `Execution.RetryDelaySeconds` verdoppelt sich). Je Rechner gibt es eine konkrete Abhilfe (Zugriff verweigert, Kerberos, WinRM aus, Firewall, DNS …). Am Client prüft der Installer vorab Adminrechte, Aufgabenplanung (startet sie bei Bedarf) und Speicherplatz. Er schreibt die Dateien sicher (erst temporär, dann ersetzen), vergleicht den Inhalt statt nur der Versionsnummer (beschädigte Worker werden repariert), aktiviert deaktivierte Tasks wieder und protokolliert immer in `C:\ProgramData\DomainUpdate-Setup\install.log`.
+- **Neu: Clientprüfung** (*Einrichtung › Worker › Clients prüfen und reparieren*, `Einrichtung\Client-Pruefung.cmd`, `Test-DUClientReadiness`): prüft je Rechner genau den Weg, den Updates und Software nehmen: DNS/Ping/WinRM, Adminrechte, PowerShell-Sprachmodus, Ausführungsrichtlinie per GPO, Aufgabenplanung, eine **Testaufgabe als SYSTEM**, winget als SYSTEM, Lesezugriff auf Server-Cache und Client-Paket, Uhrzeitabweichung (Kerberos), freien Speicher, Worker und Task, hängende Läufe. Das Ergebnis steht als Tabelle mit Ampel und Abhilfe. **Reparieren** (`Repair-DUClient`) startet die Aufgabenplanung, synchronisiert die Uhrzeit, beendet hängende Läufe, setzt die winget-Quellen zurück und installiert den Worker neu. Danach wird automatisch neu geprüft.
+- **Neu: Worker per Gruppenrichtlinie verteilen**, ohne WinRM und täglich selbstheilend (siehe *Worker verteilen › Weg C*).
+- Ein Push-Lauf, der weit über dem Zeitlimit hängt, blockiert den Rechner nicht mehr dauerhaft. Das vorherige `worker.log` bleibt als `worker.prev.log` erhalten.
+- Neue Einstellungen gelten mit ihren Standardwerten, auch ohne Eintrag in der Konfiguration. Bestehende Konfigurationen werden nicht verändert.
+
 ## Neu in v5.0.3: Remotedesktop, Überwachter Ordnerzugriff, Netzwerkplan im Bericht, Schalter Auto-Erreichbarkeit
 
 - **Fernzugriff › RDP** startet `mstsc.exe` jetzt mit einer eigenen Verbindungsdatei je Rechner unter `%LOCALAPPDATA%\DomainUpdate\Rdp\` statt mit `Default.rdp` in „Dokumente“. Damit meldet der Überwachte Ordnerzugriff (Defender) keine Blockierung mehr. Anpassungen wie Auflösung oder Laufwerke speichert mstsc in dieser Datei.
@@ -836,7 +857,7 @@ Hinweis: Programme, die nur im Benutzerprofil installiert sind (Bereich „Benut
 
 Menü *Computer › Läuft gerade eine Installation?* bzw. `Updates\Installation-Pruefen.cmd` / `Get-DUInstallActivity`. Geprüft werden: DomainUpdate-Worker, Windows-Update-Installer (`IsBusy`), TiWorker (Komponenteninstallation), MSI-Installationen, wusa, DISM, winget, Chocolatey. Zusätzlich angezeigt: Neustart ausstehend, angemeldeter Benutzer. Ergebnis steht in der Spalte „Aktivität“.
 
-Vor jeder Installation prüft das Tool das automatisch. Computer, auf denen gerade installiert wird, werden ausgelassen (Status **Beschäftigt**) und beim nächsten Lauf mitgenommen. Abschalten: `Execution.SkipIfBusy = $false` bzw. `-IgnoreBusy`.
+Vor jeder Installation prüft das Tool das automatisch. Ab v5.0.4 **wartet** es bis zu `Execution.BusyWaitMinutes` (Standard 5) und prüft alle 30 Sekunden erneut. Nur Computer, die danach noch beschäftigt sind, werden ausgelassen (Status **Beschäftigt**, mit Grund in der Ergebniszeile). TiWorker und DISM zählen seit v5.0.4 nur noch als Hinweis, weil sie nach fast jedem Scan oder Defender-Update kurz weiterlaufen und eine Installation nicht verhindern. Abschalten: `Execution.SkipIfBusy = $false` bzw. `-IgnoreBusy`.
 
 ## Ausgaben je Lauf
 

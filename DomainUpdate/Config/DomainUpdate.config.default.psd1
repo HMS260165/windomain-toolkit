@@ -21,7 +21,10 @@
         UseSSL              = $false       # WinRM über HTTPS (vorher Enable-DUWinRMHttps auf den Clients, Zertifikat aus eigener CA)
         WorkDir             = 'C:\ProgramData\DomainUpdate'
         SkipIfBusy          = $true       # Computer auslassen, auf denen gerade installiert wird (Windows Update, MSI, winget ...)
+        BusyWaitMinutes     = 5           # so lange warten (alle 30 s neu prüfen), bevor ein beschäftigter Computer ausgelassen wird
         Inventory           = $true       # Software-Inventar mit erfassen (Basis für CVE-Priorisierung)
+        InstallRetries      = 2           # Worker-Verteilung: Wiederholungen bei vorübergehenden Fehlern (WinRM, Netz, Zeitüberschreitung)
+        RetryDelaySeconds   = 30          # Wartezeit vor der ersten Wiederholung (verdoppelt sich je Versuch)
     }
 
     # -------------------------------------------------------------------------
@@ -46,6 +49,8 @@
         ExcludeIds          = @('Microsoft.Office*','Microsoft.Teams*')   # z. B. zentral verwaltete Software
         InstallIds          = @()         # Pakete, die auf allen Zielen installiert sein sollen, z. B. @('7zip.7zip','Notepad++.Notepad++')
         Force               = $false
+        Retries             = 2           # Wiederholungen bei vorübergehenden Fehlern (andere Installation läuft, Download, Quelle)
+        TimeoutMinutes      = 30          # Zeitlimit je Paket; hängende Installer werden danach beendet
     }
 
     # -------------------------------------------------------------------------
