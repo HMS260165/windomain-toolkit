@@ -781,6 +781,10 @@ namespace DUGui34 {
           <Border Background="#E0E0E0" CornerRadius="3" Padding="6,1" Margin="0,0,4,0"><TextBlock Name="CntOff" Text="Offline 0"/></Border>
           <Border Background="#FFCCBC" CornerRadius="3" Padding="6,1"><TextBlock Name="CntReboot" Text="Neustart 0"/></Border>
         </StackPanel>
+        <TextBlock Name="RunSpinner" Visibility="Collapsed" VerticalAlignment="Center" Margin="0,0,6,0" FontFamily="Segoe MDL2 Assets" FontSize="14"
+                   Foreground="#2B579A" Text="&#xE72C;" RenderTransformOrigin="0.5,0.5" ToolTip="Ein Auftrag läuft im Hintergrund - die Oberfläche bleibt bedienbar.">
+          <TextBlock.RenderTransform><RotateTransform Angle="0"/></TextBlock.RenderTransform>
+        </TextBlock>
         <TextBlock Name="TxtStatus" VerticalAlignment="Center" Text="Bereit."/>
       </DockPanel>
     </Border>
@@ -817,6 +821,8 @@ function Get-ErrText($Err) {
     $m
 }
 function Add-Log([string]$Text) {
+    # Protokollfenster begrenzen (sehr lange Texte machen jedes Anhängen langsam): älteste 1000 Zeilen entfernen
+    if ($ui.TxtLog.LineCount -gt 5000) { try { $cut = $ui.TxtLog.GetCharacterIndexFromLineIndex(1000); if ($cut -gt 0) { $ui.TxtLog.Select(0, $cut); $ui.TxtLog.SelectedText = '' } } catch { } }
     $ui.TxtLog.AppendText($Text + [Environment]::NewLine)
     $ui.TxtLog.ScrollToEnd()
 }
@@ -829,6 +835,17 @@ function Set-Busy([bool]$Busy, [string]$Text) {
                    'MnuRestartNow', 'MnuShutdownNow', 'MnuSysCollect', 'MnuSwInstall', 'MnuSwUninstall', 'MnuWorkerGpo') { $ui[$b].IsEnabled = -not $Busy }
     $ui.BtnCancel.IsEnabled = $Busy
     $ui.Progress.IsIndeterminate = $Busy
+    # drehendes Symbol in der Statusleiste: zeigt, dass ein Auftrag läuft (und die Oberfläche lebt)
+    try {
+        $rt = $ui.RunSpinner.RenderTransform
+        if ($Busy) {
+            $ui.RunSpinner.Visibility = 'Visible'
+            $an = New-Object System.Windows.Media.Animation.DoubleAnimation(0, 360, (New-Object System.Windows.Duration([TimeSpan]::FromSeconds(1.2))))
+            $an.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+            $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $an)
+        }
+        else { $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $null); $ui.RunSpinner.Visibility = 'Collapsed' }
+    } catch { }
     if (-not $Busy) { $ui.Progress.Maximum = 1; $ui.Progress.Value = 1 }
     if ($Text) { $ui.TxtStatus.Text = $Text }
 }
@@ -954,77 +971,155 @@ function Update-StatusView {
 # =============================================================================
 $timer = New-Object System.Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(1)   # läuft dauerhaft, liest Meldungen + zeigt Laufzeit
+# v5.1.2: Läufe (Scan, Installation, Worker verteilen …) laufen in einem EIGENEN powershell.exe-Prozess.
+# Die Oberfläche liest nur dessen Protokolldatei - nichts, was der Lauf tut, kann sie blockieren.
+$script:RunnerScript = @'
+param([string]$Dir, [string]$ModulePath, [string]$Cmd)
+$ErrorActionPreference = 'Continue'
+$enc = New-Object Text.UTF8Encoding($false)
+$log = Join-Path $Dir 'log.txt'
+function Out-RunLog([string]$t) { foreach ($l in ($t -split "`r?`n")) { [IO.File]::AppendAllText($log, $l + "`n", $enc) } }
+Out-RunLog ('{0:yyyy-MM-dd HH:mm:ss} [GUI  ] Hintergrundprozess {1} gestartet, lade Modul …' -f (Get-Date), $PID)
+try {
+    $P = Import-Clixml (Join-Path $Dir 'params.xml')
+    $ps = [powershell]::Create()
+    [void]$ps.AddScript({
+        param($M, $C, $Prm)
+        Import-Module $M -Force
+        Write-Host ('{0:yyyy-MM-dd HH:mm:ss} [GUI  ] Modul geladen, starte {1} …' -f (Get-Date), $C)
+        & $C @Prm
+    }).AddArgument($ModulePath).AddArgument($Cmd).AddArgument($P)
+    $h = $ps.BeginInvoke()
+    $i = 0; $e = 0; $w = 0
+    $pump = {
+        $info = $ps.Streams.Information
+        while ($script:i -lt $info.Count) { Out-RunLog ([string]$info[$script:i].MessageData); $script:i++ }
+        $err = $ps.Streams.Error
+        while ($script:e -lt $err.Count) { Out-RunLog "FEHLER: $($err[$script:e].Exception.Message)"; $script:e++ }
+        $wrn = $ps.Streams.Warning
+        while ($script:w -lt $wrn.Count) { Out-RunLog "WARNUNG: $($wrn[$script:w].Message)"; $script:w++ }
+    }
+    while (-not $h.IsCompleted) { Start-Sleep -Milliseconds 300; . $pump }
+    $res = @()
+    try { $res = @($ps.EndInvoke($h)) } catch { $x = $_.Exception; while ($x.InnerException) { $x = $x.InnerException }; Out-RunLog "FEHLER: $($x.Message)" }
+    . $pump
+    $res | Export-Clixml -Path (Join-Path $Dir 'result.tmp') -Depth 8   # einzeln, damit Import-Clixml die Liste liefert
+    Move-Item (Join-Path $Dir 'result.tmp') (Join-Path $Dir 'result.xml') -Force
+}
+catch { Out-RunLog "FEHLER: Hintergrundprozess: $($_.Exception.Message)" }
+'@
+
+function Invoke-RunMessage([string]$msg) {
+    Add-Log $msg
+    if ($msg -match 'Reports: (.+)$') { $state.ReportDir = $Matches[1].Trim() }
+    if ($msg -match '\] (\S+) : Wartung \| (.+)$') {
+        $c = Find-Client $Matches[1]
+        if ($c) { $c.Activity = $Matches[2].Trim() }
+    }
+    elseif ($msg -match '\] (\S+) : Hinweis \| (.+)$') {
+        $hint = $Matches[2].Trim(); $c = Find-Client $Matches[1]
+        if ($c) { $c.Info = "Achtung: $hint" }
+        $short = ($Matches[1] -split '\.')[0]
+        foreach ($p in @($pending | Where-Object { $_.Computer -eq $short -and $_.Result -match 'wartet|läuft|lädt|installiert|hängt' })) { $p.Result = "hängt? $($hint -replace '^seit (\d+) min keine Änderung – ', '($1 min) ')" }
+    }
+    elseif ($msg -match '\] (\S+) : Aktivität \| (.+)$') {
+        $c = Find-Client $Matches[1]
+        if ($c) { $c.Activity = $Matches[2].Trim() }
+    }
+    elseif ($msg -match '\] (\S+) : (Success|Partial|Failed|nicht erreichbar|FEHLER|Busy)') {
+        $c = Find-Client $Matches[1]
+        if ($c) { $c.Status = ConvertTo-GuiStatus $Matches[2] }
+    }
+    elseif ($msg -match '\] (\S+) : Neustartplan \| (.+)$') {
+        $c = Find-Client $Matches[1]
+        if ($c) { $c.Reboot = $Matches[2].Trim() }
+    }
+    elseif ($msg -match '\] (\S+) : Neustart (.+)$') {
+        $c = Find-Client $Matches[1]
+        if ($c) { $c.Reboot = $Matches[2].Trim() }
+    }
+    elseif ($msg -match '\] (\S+) : Ergebnis \| (\S+) \| (.+?) \| (.*)$') {
+        $short = ($Matches[1] -split '\.')[0]; $key = $Matches[3].Trim(); $res = $Matches[4].Trim()
+        $p = $pending | Where-Object { $_.Computer -eq $short -and ($_.Key -eq $key -or $_.Name -eq $key -or $_.Id -eq $key) } | Select-Object -First 1
+        if ($p) { $p.Result = $res }
+    }
+    elseif ($msg -match '\] (\S+) : (läuft seit .+|Worker fertig.*)$') {
+        $text = $Matches[2]
+        $c = Find-Client $Matches[1]
+        if ($c) { $c.Info = $text }
+        $short = ($Matches[1] -split '\.')[0]
+        foreach ($p in @($pending | Where-Object { $_.Computer -eq $short -and $_.Result -in 'wartet …', 'läuft …' })) {
+            $p.Result = 'läuft …'
+            if (($p.Name -and $text.Contains($p.Name)) -or ($p.Id -and $text.Contains($p.Id)) -or ($p.Key -and $text.Contains($p.Key))) {
+                $min = if ($text -match '^läuft seit (\d+) min') { " ($($Matches[1]) min)" } else { '' }
+                if ($text -match 'Download (\d+) % \((\d+)/(\d+) MB\)') { $p.Result = "lädt herunter $($Matches[1]) % ($($Matches[2])/$($Matches[3]) MB)" }
+                elseif ($text -match 'Download') { $p.Result = "lädt herunter …$min" }
+                elseif ($text -match 'Installation|winget') { $p.Result = "installiert …$min" }
+            }
+            elseif ($text -match 'Suche') { $p.Result = 'sucht Updates …' }
+            elseif ($text -match 'Inventar') { $p.Result = 'Inventar …' }
+        }
+    }
+}
+
 function Read-RunStreams {
-    param($ps)
-    $info = $ps.Streams.Information
-    $startIndex = $state.LogIndex
-    while ($state.LogIndex -lt $info.Count) {
-        $msg = [string]$info[$state.LogIndex].MessageData
-        $state.LogIndex++
-        $state.LastMsgTime = Get-Date
-        Add-Log $msg
-        if ($msg -match 'Reports: (.+)$') { $state.ReportDir = $Matches[1].Trim() }
-        if ($msg -match '\] (\S+) : Wartung \| (.+)$') {
-            $c = Find-Client $Matches[1]
-            if ($c) { $c.Activity = $Matches[2].Trim() }
-        }
-        elseif ($msg -match '\] (\S+) : Hinweis \| (.+)$') {
-            $hint = $Matches[2].Trim(); $c = Find-Client $Matches[1]
-            if ($c) { $c.Info = "Achtung: $hint" }
-            $short = ($Matches[1] -split '\.')[0]
-            foreach ($p in @($pending | Where-Object { $_.Computer -eq $short -and $_.Result -match 'wartet|läuft|lädt|installiert|hängt' })) { $p.Result = "hängt? $($hint -replace '^seit (\d+) min keine Änderung – ', '($1 min) ')" }
-        }
-        elseif ($msg -match '\] (\S+) : Aktivität \| (.+)$') {
-            $c = Find-Client $Matches[1]
-            if ($c) { $c.Activity = $Matches[2].Trim() }
-        }
-        elseif ($msg -match '\] (\S+) : (Success|Partial|Failed|nicht erreichbar|FEHLER|Busy)') {
-            $c = Find-Client $Matches[1]
-            if ($c) { $c.Status = ConvertTo-GuiStatus $Matches[2] }
-        }
-        elseif ($msg -match '\] (\S+) : Neustartplan \| (.+)$') {
-            $c = Find-Client $Matches[1]
-            if ($c) { $c.Reboot = $Matches[2].Trim() }
-        }
-        elseif ($msg -match '\] (\S+) : Neustart (.+)$') {
-            $c = Find-Client $Matches[1]
-            if ($c) { $c.Reboot = $Matches[2].Trim() }
-        }
-        elseif ($msg -match '\] (\S+) : Ergebnis \| (\S+) \| (.+?) \| (.*)$') {
-            $short = ($Matches[1] -split '\.')[0]; $key = $Matches[3].Trim(); $res = $Matches[4].Trim()
-            $p = $pending | Where-Object { $_.Computer -eq $short -and ($_.Key -eq $key -or $_.Name -eq $key -or $_.Id -eq $key) } | Select-Object -First 1
-            if ($p) { $p.Result = $res }
-        }
-        elseif ($msg -match '\] (\S+) : (läuft seit .+|Worker fertig.*)$') {
-            $text = $Matches[2]
-            $c = Find-Client $Matches[1]
-            if ($c) { $c.Info = $text }
-            $short = ($Matches[1] -split '\.')[0]
-            foreach ($p in @($pending | Where-Object { $_.Computer -eq $short -and $_.Result -in 'wartet …', 'läuft …' })) {
-                $p.Result = 'läuft …'
-                if (($p.Name -and $text.Contains($p.Name)) -or ($p.Id -and $text.Contains($p.Id)) -or ($p.Key -and $text.Contains($p.Key))) {
-                    $min = if ($text -match '^läuft seit (\d+) min') { " ($($Matches[1]) min)" } else { '' }
-                    if ($text -match 'Download (\d+) % \((\d+)/(\d+) MB\)') { $p.Result = "lädt herunter $($Matches[1]) % ($($Matches[2])/$($Matches[3]) MB)" }
-                    elseif ($text -match 'Download') { $p.Result = "lädt herunter …$min" }
-                    elseif ($text -match 'Installation|winget') { $p.Result = "installiert …$min" }
-                }
-                elseif ($text -match 'Suche') { $p.Result = 'sucht Updates …' }
-                elseif ($text -match 'Inventar') { $p.Result = 'Inventar …' }
+    # neue Zeilen aus der Protokolldatei des Laufs (höchstens 400 je Aufruf, damit die Oberfläche flüssig bleibt)
+    param($run, [switch]$All)
+    $f = Join-Path $run.Dir 'log.txt'
+    if (-not (Test-Path -LiteralPath $f)) { return }
+    $fs = $null
+    try {
+        $fs = New-Object IO.FileStream($f, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]'ReadWrite, Delete')
+        if ($fs.Length -gt $run.Pos) {
+            [void]$fs.Seek($run.Pos, 'Begin')
+            $buf = New-Object byte[] ([int][math]::Min($fs.Length - $run.Pos, 4MB))
+            $n = $fs.Read($buf, 0, $buf.Length)
+            $last = [Array]::LastIndexOf($buf, [byte]10, $n - 1)
+            if ($last -ge 0) {
+                $text = [Text.Encoding]::UTF8.GetString($buf, 0, $last + 1)
+                $run.Pos += $last + 1
+                foreach ($l in ($text -split "`n")) { if ($l -ne '') { $run.Lines.Enqueue($l.TrimEnd("`r")) } }
             }
         }
     }
-    Update-Counters
-    if ($state.LogIndex -gt $startIndex -and $ui.Tabs.SelectedItem -eq $ui.TabStatus) { Update-StatusView }
-    foreach ($e in $ps.Streams.Error) { Add-Log "FEHLER: $($e.Exception.Message)" }
-    $ps.Streams.Error.Clear()
-
+    finally { if ($fs) { $fs.Dispose() } }
+    $max = if ($All) { [int]::MaxValue } else { 400 }
+    $k = 0
+    while ($run.Lines.Count -and $k -lt $max) {
+        $state.LastMsgTime = Get-Date
+        try { Invoke-RunMessage $run.Lines.Dequeue() } catch { }
+        $k++
+    }
+    if ($k) {
+        Update-Counters
+        if ($ui.Tabs.SelectedItem -eq $ui.TabStatus) { Update-StatusView }
+    }
 }
 
+# Ergebnis-Handler (öffnen oft Fenster) NACH dem Zeitgeber-Ereignis ausführen: ein Fenster im
+# Zeitgeber-Ereignis hält den Zeitgeber an, und Laufanzeige/Protokoll bleiben stehen.
+$script:doneQueue = New-Object System.Collections.Queue
+function Invoke-DeferredDone {
+    while ($script:doneQueue.Count) {
+        $d = $script:doneQueue.Dequeue()
+        try { $script:lastDetachedError = $d.Error; & $d.Fn $d.Out } catch { Add-Log "FEHLER: $(Get-ErrText $_)" }
+    }
+}
+function Add-DeferredDone([scriptblock]$Fn, $Out, $Err) {
+    if (-not $Fn) { return }
+    $script:doneQueue.Enqueue(@{ Fn = $Fn; Out = $Out; Error = $Err })
+    [void]$window.Dispatcher.BeginInvoke([action] { Invoke-DeferredDone }, [System.Windows.Threading.DispatcherPriority]::Background)
+}
+
+function Stop-RunProcess($run) {
+    try { if ($run.Proc -and -not $run.Proc.HasExited) { & taskkill.exe /PID $run.Proc.Id /T /F 2>&1 | Out-Null } } catch { }
+}
+function Remove-RunDir($run) { try { Remove-Item -LiteralPath $run.Dir -Recurse -Force -ErrorAction SilentlyContinue } catch { } }
+
 $timer.Add_Tick({ try {
-    $ps = $state.PS
-    if (-not $ps) { return }
-    # Meldungen lesen - ein Fehler hier darf Laufzeitanzeige und Fertig-Erkennung nie blockieren
-    try { Read-RunStreams $ps } catch { $m = "Meldungen: $($_.Exception.Message)"; if ($state.LastGuiErr -ne $m) { $state.LastGuiErr = $m; Add-Log "GUI-FEHLER: $m" } }
+    $run = $state.PS
+    if (-not $run) { return }
+    # zuerst Laufzeit anzeigen - so ist immer sichtbar, dass die Oberfläche lebt
     if ($state.StartTime) {
         $el = (Get-Date) - $state.StartTime
         $quiet = if ($state.LastMsgTime) { [int]((Get-Date) - $state.LastMsgTime).TotalSeconds } else { 0 }
@@ -1032,57 +1127,55 @@ $timer.Add_Tick({ try {
         $stop = if ($state.StopRequested) { '  -  Abbruch läuft …' } else { '' }
         $ui.TxtStatus.Text = '{0}  -  läuft {1:00}:{2:00}{3}{4}' -f $state.Label, [math]::Floor($el.TotalMinutes), $el.Seconds, $q, $stop
     }
-    # Abbruch hängt (z. B. blockierender Aufruf im Hintergrund): Oberfläche nach 20 s freigeben
-    if ($state.StopRequested -and -not $state.Handle.IsCompleted -and ((Get-Date) - $state.StopRequested).TotalSeconds -ge 20) {
-        Add-Log 'Abbruch: Hintergrundlauf reagiert nicht – Oberfläche wird freigegeben (der Lauf wird verworfen).'
+    try { Read-RunStreams $run } catch { $m = "Meldungen: $($_.Exception.Message)"; if ($state.LastGuiErr -ne $m) { $state.LastGuiErr = $m; Add-Log "GUI-FEHLER: $m" } }
+    if (-not $run.Proc.HasExited) { return }
+    # Lauf beendet (fertig oder abgebrochen)
+    try { Read-RunStreams $run -All } catch { }
+    $output = @()
+    $rf = Join-Path $run.Dir 'result.xml'
+    if (Test-Path -LiteralPath $rf) { try { $output = @(Import-Clixml -LiteralPath $rf) } catch { Add-Log "FEHLER: Ergebnis nicht lesbar: $($_.Exception.Message)" } }
+    $state.PS = $null
+    $aborted = [bool]$state.StopRequested
+    if ($aborted -or -not (Test-Path -LiteralPath $rf)) {
+        if (-not $aborted) { Add-Log "FEHLER: Hintergrundprozess unerwartet beendet (Code $(try { $run.Proc.ExitCode } catch { '?' }))." }
         foreach ($p in @($pending | Where-Object { $_.Result -match 'wartet|läuft|lädt|installiert|hängt|sucht|Inventar' })) { $p.Result = 'abgebrochen' }
         foreach ($c in @($clients | Where-Object { $_.Status -eq 'Läuft …' })) { $c.Status = ''; $c.Info = 'abgebrochen' }
-        try { $ps.Runspace.CloseAsync() } catch { }
-        $state.PS = $null; $state.RunTotal = 0; $state.StartTime = $null; $state.StopRequested = $null
-        Set-Busy $false 'Abgebrochen.'; Update-Counters
-        return
     }
-    if ($state.Handle.IsCompleted) {
-        $output = @()
-        try { $output = @($ps.EndInvoke($state.Handle)) } catch { Add-Log "FEHLER: $($_.Exception.Message)" }
-        Read-RunStreams $ps   # Restmeldungen, die nach der letzten Abfrage kamen
-        $ps.Runspace.Close(); $ps.Dispose(); $state.PS = $null
-        if ($state.OnDone) { try { & $state.OnDone $output } catch { Add-Log "FEHLER: $($_.Exception.Message)" } }
-        $hasReport = $state.ReportDir -and (Test-Path (Join-Path $state.ReportDir 'Report.html'))
-        $ui.BtnReport.IsEnabled = [bool]$hasReport
-        $ui.BtnFolder.IsEnabled = [bool]$state.ReportDir
-        Update-Counters
-        $state.RunTotal = 0
-        $el = if ($state.StartTime) { (Get-Date) - $state.StartTime } else { [timespan]::Zero }
-        $state.StartTime = $null
-        Set-Busy $false ('Fertig ({0:00}:{1:00} min).' -f [math]::Floor($el.TotalMinutes), $el.Seconds)
-    }
+    Remove-RunDir $run
+    $hasReport = $state.ReportDir -and (Test-Path (Join-Path $state.ReportDir 'Report.html'))
+    $ui.BtnReport.IsEnabled = [bool]$hasReport
+    $ui.BtnFolder.IsEnabled = [bool]$state.ReportDir
+    $state.RunTotal = 0
+    $el = if ($state.StartTime) { (Get-Date) - $state.StartTime } else { [timespan]::Zero }
+    $state.StartTime = $null; $state.StopRequested = $null
+    Set-Busy $false ('{0} ({1:00}:{2:00} min).' -f $(if ($aborted) { 'Abgebrochen' } else { 'Fertig' }), [math]::Floor($el.TotalMinutes), $el.Seconds)
+    Update-Counters
+    if (-not $aborted -and $state.OnDone) { Add-DeferredDone $state.OnDone $output $null }
 } catch { $m = $_.Exception.Message; if ($state.LastGuiErr -ne $m) { $state.LastGuiErr = $m; Add-Log "GUI-FEHLER: $m" } } })
 
 function Start-Background {
     param([string]$Command, [hashtable]$Params, [string]$Label, [scriptblock]$OnDone, [int]$Total = 0)
-    $rs = [runspacefactory]::CreateRunspace()
-    $rs.Open()
-    $ps = [powershell]::Create()
-    $ps.Runspace = $rs
-    [void]$ps.AddScript({
-        param($ModulePath, $Cmd, $P)
-        Write-Host ('{0:yyyy-MM-dd HH:mm:ss} [GUI  ] Hintergrund gestartet, lade Modul …' -f (Get-Date))
-        Import-Module $ModulePath -Force
-        Write-Host ('{0:yyyy-MM-dd HH:mm:ss} [GUI  ] Modul geladen, starte {1} …' -f (Get-Date), $Cmd)
-        & $Cmd @P
-    }).AddArgument($modulePath).AddArgument($Command).AddArgument($Params)
+    if ($state.PS) { [System.Windows.MessageBox]::Show('Es läuft bereits ein Auftrag - bitte warten oder abbrechen.', 'WinDomain Toolkit') | Out-Null; return }
+    # eigener Prozess: Parameter als Datei, Meldungen über log.txt, Ergebnis als result.xml
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("WinDomainToolkit\run-{0:yyyyMMdd-HHmmss}-{1}" -f (Get-Date), ([guid]::NewGuid().ToString('N').Substring(0, 6)))
+    New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    Export-Clixml -InputObject $Params -Path (Join-Path $dir 'params.xml') -Depth 8
+    $runner = Join-Path $dir 'Runner.ps1'
+    [IO.File]::WriteAllText($runner, $script:RunnerScript, (New-Object Text.UTF8Encoding($true)))
+    [IO.File]::WriteAllText((Join-Path $dir 'log.txt'), '', (New-Object Text.UTF8Encoding($false)))
+    $exe = Join-Path $PSHOME 'powershell.exe'; if (-not (Test-Path $exe)) { $exe = 'powershell.exe' }
+    $argl = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Dir "{1}" -ModulePath "{2}" -Cmd {3}' -f $runner, $dir, $modulePath, $Command
     Add-Log ('-' * 100)
     Add-Log "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [GUI  ] Start: $Label"
+    $proc = Start-Process -FilePath $exe -ArgumentList $argl -WindowStyle Hidden -PassThru
     $state.LogIndex = 0; $state.ReportDir = $null; $state.OnDone = $OnDone; $state.RunTotal = $Total
     $state.Label = $Label; $state.StartTime = Get-Date; $state.LastMsgTime = Get-Date; $state.LastGuiErr = $null
     $state.StopRequested = $null; $state.Command = $Command
     $state.RunTargets = if ($Params.ComputerName) { @($Params.ComputerName) } elseif ($Params.Selection) { @($Params.Selection.Keys) } else { @() }
     $ui.BtnReport.IsEnabled = $false; $ui.BtnFolder.IsEnabled = $false
+    $state.PS = [pscustomobject]@{ Proc = $proc; Dir = $dir; Pos = [long]0; Lines = (New-Object System.Collections.Queue) }
     Set-Busy $true $Label
     Update-Counters
-    $state.Handle = $ps.BeginInvoke()
-    $state.PS = $ps
 }
 
 # Ergebnis eines Update-Laufs in beide Ansichten übernehmen
@@ -1305,7 +1398,7 @@ $ui.BtnCancel.Add_Click({ try {
         Add-Log "Abbruch angefordert – beende den Worker auf $($t.Count) Zielrechnern …"
         Start-Detached -Command 'Stop-DUWorkerRun' -Params @{ ComputerName = $t; ConfigPath = $ui.TxtConfig.Text; Confirm = $false } -Label 'Breche Worker auf den Zielrechnern ab …'
     } else { Add-Log 'Abbruch angefordert. Bereits gestartete Worker auf den Clients laufen dort zu Ende.' }
-    $state.PS.BeginStop($null, $null) | Out-Null
+    Stop-RunProcess $state.PS   # beendet den Hintergrundprozess sofort; die Anzeige räumt der Zeitgeber auf
 } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.BtnReport.Add_Click({ Start-Process (Join-Path $state.ReportDir 'Report.html') })
 $ui.BtnFolder.Add_Click({ Start-Process explorer.exe -ArgumentList "`"$($state.ReportDir)`"" })
@@ -1815,7 +1908,7 @@ $dtimer.Add_Tick({
             foreach ($e in $j.PS.Streams.Error) { Add-Log "FEHLER: $($e.Exception.Message)" }
             $j.PS.Runspace.Close(); $j.PS.Dispose()
             $script:detached.Remove($j)
-            if ($j.OnDone) { $script:lastDetachedError = $j.Error; & $j.OnDone $out }
+            if ($j.OnDone) { Add-DeferredDone $j.OnDone $out $j.Error }
         } catch { $script:detached.Remove($j); Add-Log "GUI-FEHLER: $($_.Exception.Message)" }
     }
 })
@@ -4810,7 +4903,7 @@ try {
 $window.Add_Closing({
     if ($state.PS) {
         $r = [System.Windows.MessageBox]::Show('Ein Lauf ist noch aktiv. Trotzdem schließen?', 'WinDomain Toolkit', 'YesNo', 'Warning')
-        if ($r -ne 'Yes') { $_.Cancel = $true } else { $state.PS.Stop() }
+        if ($r -ne 'Yes') { $_.Cancel = $true } else { Stop-RunProcess $state.PS; Remove-RunDir $state.PS }
     }
 })
 
