@@ -554,6 +554,7 @@ $script:DUWuDocs = @{
     Errors       = 'https://learn.microsoft.com/en-us/troubleshoot/windows-client/installing-updates-features-roles/common-windows-update-errors'
     Winget       = 'https://learn.microsoft.com/en-us/windows/package-manager/winget/source'
     Space        = 'https://support.microsoft.com/windows/free-up-drive-space-in-windows-85529ccb-c365-490d-b548-831022bc9b32'
+    Reinstall    = 'https://support.microsoft.com/windows/497ac6da-7cac-4641-82a5-f50398d879a0'
 }
 $script:DUWuSteps = [ordered]@{
     Services    = 'Update-Dienste (Windows Update, BITS, Kryptografie, Update Orchestrator, Windows Modules Installer) wieder auf Standard-Starttyp setzen und starten.'
@@ -601,7 +602,12 @@ function Get-DUWuHealthFindings {
     $id = if ($li) { [int]($Now - $li).TotalDays } else { 9999 }
     & $R 'W03' 'Letzte erfolgreiche Installation' $(if ($id -gt 45) { 'Gelb' } else { 'Grün' }) $(if ($li) { "$($li.ToString('dd.MM.yyyy HH:mm')) (vor $id Tagen)" } else { 'unbekannt' }) $(if ($id -gt 45) { 'Seit über 45 Tagen keine Installation: Updates suchen; scheitern sie, Reparatur (Cache, DISM, SFC) ausführen.' } else { 'In Ordnung.' }) '' $script:DUWuDocs.Troubleshoot
     $f = [int]$d.Failures
-    & $R 'W04' 'Fehlgeschlagene Installationen (30 Tage)' $(if ($f -ge 3) { 'Rot' } elseif ($f) { 'Gelb' } else { 'Grün' }) $(if ($f) { "$f, zuletzt $($d.LastFailure)" } else { 'keine' }) $(if ($f) { 'Wiederholte Fehler: zuerst Update-Cache leeren, bei Fortbestehen DISM und SFC. Fehlercode (0x…) im Text bei Microsoft nachschlagen.' } else { 'In Ordnung.' }) $(if ($f -ge 3) { 'Dism' } elseif ($f) { 'ClearCache' } else { '' }) $script:DUWuDocs.Errors
+    $cs = [string]$d.LastFailure -match '0x800F081F|0x800F0831|0x80073712|0x800F0922|0x800736B3|0x80070570'
+    if ($cs) {
+        & $R 'W04' 'Fehlgeschlagene Installationen (30 Tage)' 'Rot' "$f, zuletzt $($d.LastFailure)" 'Komponentenspeicher beschädigt oder Quelldateien fehlen: DISM /RestoreHealth und SFC ausführen (dauert bis zu 45 Minuten), neu starten, erneut installieren. Hilft das nicht: Einstellungen > System > Wiederherstellung > "Probleme mit Windows Update beheben" > "Jetzt neu installieren" (installiert die aktuelle Windows-Version neu, Programme und Dateien bleiben).' 'Dism' $script:DUWuDocs.Reinstall
+    } else {
+        & $R 'W04' 'Fehlgeschlagene Installationen (30 Tage)' $(if ($f -ge 3) { 'Rot' } elseif ($f) { 'Gelb' } else { 'Grün' }) $(if ($f) { "$f, zuletzt $($d.LastFailure)" } else { 'keine' }) $(if ($f) { 'Wiederholte Fehler: zuerst Update-Cache leeren, bei Fortbestehen DISM und SFC. Fehlercode (0x…) im Text bei Microsoft nachschlagen.' } else { 'In Ordnung.' }) $(if ($f -ge 3) { 'Dism' } elseif ($f) { 'ClearCache' } else { '' }) $script:DUWuDocs.Errors
+    }
     & $R 'W05' 'Neustart ausstehend' $(if ($d.RebootPending) { 'Gelb' } else { 'Grün' }) $(if ($d.RebootPending) { 'ja' } else { 'nein' }) $(if ($d.RebootPending) { 'Erst neu starten - viele Update-Fehler verschwinden danach. Reparaturen erst nach dem Neustart.' } else { 'In Ordnung.' }) '' $script:DUWuDocs.Troubleshoot
     if ($null -ne $d.FreeGB) { $low = ([double]$d.FreeGB -lt 15)
         & $R 'W06' 'Freier Speicher Systemlaufwerk' $(if ($d.FreeGB -lt 8) { 'Rot' } elseif ($low) { 'Gelb' } else { 'Grün' }) "$($d.FreeGB) GB frei ($($d.FreePercent) %)" $(if ($low) { 'Für Funktionsupdates werden ca. 20 GB benötigt: Speicher freigeben (Speicheroptimierung, Temp leeren in der Geräteprüfung).' } else { 'In Ordnung.' }) '' $script:DUWuDocs.Space }
@@ -638,6 +644,7 @@ function Repair-DUWindowsUpdate {
     if (-not $Step) {
         $Step = @(@('Services', 'ClearCache') + @(Get-DUWindowsUpdateHealth | Where-Object { $_.Fix -and $_.Ampel -in 'Rot', 'Gelb' } | ForEach-Object Fix))
     }
+    if ($Step -contains 'Dism' -and $Step -notcontains 'Sfc') { $Step = @($Step) + 'Sfc' }   # Microsoft: erst DISM, dann SFC
     $order = @($script:DUWuSteps.Keys)
     $Step = @($order | Where-Object { $Step -contains $_ })
     $plan = @($Step | ForEach-Object { "$_ : $($script:DUWuSteps[$_])" })

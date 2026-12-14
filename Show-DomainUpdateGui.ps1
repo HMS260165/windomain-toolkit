@@ -5030,9 +5030,12 @@ function Show-LocalPrintersGui {
 }
 function Start-WuRepair([string[]]$Steps, [switch]$Full) {
     $p = @{ ConfigPath = (Get-UiCfgPath); Confirm = $false }; if ($Steps) { $p.Step = $Steps }; if ($Full) { $p.Full = $true }
-    $plan = Invoke-DUModuleCmd { param($p) $q = @{} + $p; $q.Remove('Confirm'); $q.WhatIf = $true; (Repair-DUWindowsUpdate @q).Plan } @(, $p)
+    $pv = Invoke-DUModuleCmd { param($p) $q = @{} + $p; $q.Remove('Confirm'); $q.WhatIf = $true; Repair-DUWindowsUpdate @q } @(, $p)
+    $plan = @($pv.Plan)
+    # genau die bestätigten Schritte ausführen (die Prüfung könnte sich bis zum Start ändern)
+    if (-not $Full -and $pv.Steps) { $p.Step = @($pv.Steps) }
     if (-not (Confirm-Change "Windows Update reparieren:`n`n$(@($plan) -join "`n`n")`n`nDas Tool startet NICHT selbst neu. Danach neu starten und erneut scannen." 'Windows Update reparieren')) { return }
-    Start-Detached -Command 'Repair-DUWindowsUpdate' -Params $p -Label "Reparatur Windows Update läuft ($(if ($Full) { 'komplett, DISM/SFC dauern bis zu 45 Minuten' } else { @($plan).Count.ToString() + ' Schritt(e)' })) …" -OnDone { param($out)
+    Start-Detached -Command 'Repair-DUWindowsUpdate' -Params $p -Label "Reparatur Windows Update läuft ($(if ($Full) { 'komplett, DISM/SFC dauern bis zu 45 Minuten' } else { @($pv.Steps) -join ', ' })) …" -OnDone { param($out)
         $r = @($out | Where-Object { $_.PSObject.Properties['Done'] })[0]
         if ($r) { [System.Windows.MessageBox]::Show("Erledigt:`n$(@($r.Done) -join "`n")$(if (@($r.Errors).Count) { "`n`nFehler:`n$(@($r.Errors) -join "`n")" })`n`n$($r.Hint)", 'Windows Update reparieren', 'OK', $(if (@($r.Errors).Count) { 'Warning' } else { 'Information' })) | Out-Null } }
 }
@@ -5148,6 +5151,8 @@ function Set-LokalMode {
     if ($ui.MnuSwInstall) { $ui.MnuSwInstall.Header = 'Software installieren …' }
     if ($ui.MnuSwUninstall) { $ui.MnuSwUninstall.Header = 'Software deinstallieren …' }
     if ($ui.MnuDrivers) { $ui.MnuDrivers.Header = 'Treiber und BIOS (Dell: suchen/installieren) …' }
+    if ($ui.TglAutoPing) { $ui.TglAutoPing.Visibility = 'Collapsed' }
+    if ($ui.TxtPHint) { $ui.TxtPHint.Text = "Tipp: Mit 'Nur Sicherheit / Kritisch' oder Filter gezielt auswählen, dann 'Auswahl installieren'. Schlägt ein Update fehl: Updates und Software > Windows Update prüfen und reparieren." }
     if ($ui.RunSteps) { $ui.RunSteps.Text = '     ① Scannen   →   ② Auswahl installieren   →   ③ Status prüfen      (dieser Computer)' }
     $window.Title = "$((Get-DUEdition).Name) v$guiVersion – $env:COMPUTERNAME"
     # Trennlinien aufräumen: keine doppelten, keine am Anfang/Ende eines Menüs
