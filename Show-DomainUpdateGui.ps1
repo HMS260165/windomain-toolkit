@@ -1899,13 +1899,36 @@ $ui.Tabs.Add_SelectionChanged({ param($sender, $e) if ($e.OriginalSource -eq $ui
 # v3.4: Nebenläufige Hilfsaufträge (Detailfenster, Suche ...), ohne den Hauptlauf zu blockieren
 # =============================================================================
 $script:detached = New-Object System.Collections.ArrayList
+function Update-DetachedBusy {
+    # Hintergrundaufträge (Reparatur, Deinstallation …): drehendes Symbol, Laufbalken und Laufzeit, ohne Knöpfe zu sperren
+    if ($state.PS) { return }
+    $jobs = @($script:detached)
+    try {
+        $rt = $ui.RunSpinner.RenderTransform
+        if ($jobs.Count) {
+            $j = $jobs[0]; $el = (Get-Date) - $j.Start
+            $ui.TxtStatus.Text = '{0}  -  läuft {1:00}:{2:00}{3}' -f $j.Label, [math]::Floor($el.TotalMinutes), $el.Seconds, $(if ($jobs.Count -gt 1) { " (+$($jobs.Count - 1) weitere)" })
+            if (-not $ui.Progress.IsIndeterminate) { $ui.Progress.IsIndeterminate = $true }
+            if ($ui.RunSpinner.Visibility -ne 'Visible') {
+                $ui.RunSpinner.Visibility = 'Visible'
+                $an = New-Object System.Windows.Media.Animation.DoubleAnimation(0, 360, (New-Object System.Windows.Duration([TimeSpan]::FromSeconds(1.2))))
+                $an.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+                $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $an)
+            }
+        } elseif ($ui.RunSpinner.Visibility -eq 'Visible') {
+            $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $null); $ui.RunSpinner.Visibility = 'Collapsed'
+            $ui.Progress.IsIndeterminate = $false; $ui.Progress.Maximum = 1; $ui.Progress.Value = 1; $ui.TxtStatus.Text = 'Fertig.'
+        }
+    } catch { }
+}
 function Start-Detached {
     param([string]$Command, [hashtable]$Params, [scriptblock]$OnDone, [string]$Label)
     $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
     $ps = [powershell]::Create(); $ps.Runspace = $rs
     [void]$ps.AddScript({ param($ModulePath, $Cmd, $P) Import-Module $ModulePath -Force; & $Cmd @P }).AddArgument($modulePath).AddArgument($Command).AddArgument($Params)
     if ($Label) { Add-Log "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [GUI  ] $Label" }
-    [void]$script:detached.Add(@{ PS = $ps; Handle = $ps.BeginInvoke(); OnDone = $OnDone; Index = 0 })
+    [void]$script:detached.Add(@{ PS = $ps; Handle = $ps.BeginInvoke(); OnDone = $OnDone; Index = 0; Label = $(if ($Label) { $Label.TrimEnd(' ', '…') } else { $Command }); Start = Get-Date })
+    Update-DetachedBusy
 }
 $dtimer = New-Object System.Windows.Threading.DispatcherTimer
 $dtimer.Interval = [TimeSpan]::FromMilliseconds(700)
@@ -1923,6 +1946,7 @@ $dtimer.Add_Tick({
             if ($j.OnDone) { Add-DeferredDone $j.OnDone $out $j.Error }
         } catch { $script:detached.Remove($j); Add-Log "GUI-FEHLER: $($_.Exception.Message)" }
     }
+    Update-DetachedBusy
 })
 $dtimer.Start()
 foreach ($m in @($script:migSteps)) { if ($m) { Add-Log "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [MIGR ] $m" } }
@@ -5030,9 +5054,12 @@ function Show-LocalPrintersGui {
 }
 function Start-WuRepair([string[]]$Steps, [switch]$Full) {
     $p = @{ ConfigPath = (Get-UiCfgPath); Confirm = $false }; if ($Steps) { $p.Step = $Steps }; if ($Full) { $p.Full = $true }
-    $plan = Invoke-DUModuleCmd { param($p) $q = @{} + $p; $q.Remove('Confirm'); $q.WhatIf = $true; (Repair-DUWindowsUpdate @q).Plan } @(, $p)
+    $pv = Invoke-DUModuleCmd { param($p) $q = @{} + $p; $q.Remove('Confirm'); $q.WhatIf = $true; Repair-DUWindowsUpdate @q } @(, $p)
+    $plan = @($pv.Plan)
+    # genau die bestätigten Schritte ausführen (die Prüfung könnte sich bis zum Start ändern)
+    if (-not $Full -and $pv.Steps) { $p.Step = @($pv.Steps) }
     if (-not (Confirm-Change "Windows Update reparieren:`n`n$(@($plan) -join "`n`n")`n`nDas Tool startet NICHT selbst neu. Danach neu starten und erneut scannen." 'Windows Update reparieren')) { return }
-    Start-Detached -Command 'Repair-DUWindowsUpdate' -Params $p -Label "Reparatur Windows Update läuft ($(if ($Full) { 'komplett, DISM/SFC dauern bis zu 45 Minuten' } else { @($plan).Count.ToString() + ' Schritt(e)' })) …" -OnDone { param($out)
+    Start-Detached -Command 'Repair-DUWindowsUpdate' -Params $p -Label "Reparatur Windows Update läuft ($(if ($Full) { 'komplett, DISM/SFC dauern bis zu 45 Minuten' } else { @($pv.Steps) -join ', ' })) …" -OnDone { param($out)
         $r = @($out | Where-Object { $_.PSObject.Properties['Done'] })[0]
         if ($r) { [System.Windows.MessageBox]::Show("Erledigt:`n$(@($r.Done) -join "`n")$(if (@($r.Errors).Count) { "`n`nFehler:`n$(@($r.Errors) -join "`n")" })`n`n$($r.Hint)", 'Windows Update reparieren', 'OK', $(if (@($r.Errors).Count) { 'Warning' } else { 'Information' })) | Out-Null } }
 }
@@ -5148,6 +5175,8 @@ function Set-LokalMode {
     if ($ui.MnuSwInstall) { $ui.MnuSwInstall.Header = 'Software installieren …' }
     if ($ui.MnuSwUninstall) { $ui.MnuSwUninstall.Header = 'Software deinstallieren …' }
     if ($ui.MnuDrivers) { $ui.MnuDrivers.Header = 'Treiber und BIOS (Dell: suchen/installieren) …' }
+    if ($ui.TglAutoPing) { $ui.TglAutoPing.Visibility = 'Collapsed' }
+    if ($ui.TxtPHint) { $ui.TxtPHint.Text = "Tipp: Mit 'Nur Sicherheit / Kritisch' oder Filter gezielt auswählen, dann 'Auswahl installieren'. Schlägt ein Update fehl: Updates und Software > Windows Update prüfen und reparieren." }
     if ($ui.RunSteps) { $ui.RunSteps.Text = '     ① Scannen   →   ② Auswahl installieren   →   ③ Status prüfen      (dieser Computer)' }
     $window.Title = "$((Get-DUEdition).Name) v$guiVersion – $env:COMPUTERNAME"
     # Trennlinien aufräumen: keine doppelten, keine am Anfang/Ende eines Menüs
