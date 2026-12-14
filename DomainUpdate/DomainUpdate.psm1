@@ -117,6 +117,10 @@ function Invoke-DUMigration {
         }
     }
     if ($moved) { & $log "$($moved.Count) alte Startdateien aus dem Hauptordner nach $bak\Alte-Startdateien verschoben (neu: Unterordner Updates, Neustart, Software, Dokumentation, Einrichtung). Verknüpfungen darauf bitte neu anlegen." 'WARN' }
+    # 3b) ab v5.1: Freigaben für Funktionsupdates/Hauptversionen (Config\Approvals.json wird erst beim ersten Eintrag angelegt)
+    if (-not (Test-Path (Join-Path $cdir 'Approvals.json'))) {
+        & $log 'Neu ab 5.1: Windows-Funktionsupdates und neue winget-Hauptversionen nur nach Freigabe (GUI Updates und Software > Freigaben, Updates\Freigaben.cmd). Ohne Freigabe halten die Clients ab dem nächsten Lauf ihre Windows-Version (FeatureUpdates.Manage).'
+    }
     # 4) geplante Tasks prüfen (Ring-Zeitpläne zeigen auf Start-DomainUpdate.ps1 im Hauptordner - unverändert)
     if (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue) {
         foreach ($t in @(Get-ScheduledTask -TaskPath '\DomainUpdate\' -ErrorAction SilentlyContinue)) {
@@ -166,7 +170,7 @@ function Import-DUConfig {
     }
     else { $script:PSDefaultParameterValues.Remove('Invoke-Command:UseSSL'); $script:PSDefaultParameterValues.Remove('Invoke-Command:Port') }
     # Fehlende Bereiche ergänzen (ältere Konfigurationen)
-    foreach ($k in 'Vulnerability', 'Notify', 'Rings', 'WakeOnLan', 'Compliance', 'Cache') { if (-not $cfg.ContainsKey($k)) { $cfg[$k] = @{} } }
+    foreach ($k in 'Vulnerability', 'Notify', 'Rings', 'WakeOnLan', 'Compliance', 'Cache', 'FeatureUpdates') { if (-not $cfg.ContainsKey($k)) { $cfg[$k] = @{} } }
     # Server-Cache: Freigabe automatisch aus dem Namen des Update-Servers ableiten
     if ($cfg.Cache.Enabled -and -not $cfg.Cache.Share) {
         $dn = try { (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).Domain } catch { $env:USERDNSDOMAIN }
@@ -381,6 +385,8 @@ function Add-DUResultRow {
         OS               = $d.OS
         OSBuild          = $d.OSBuild
         LoggedOnUser     = $d.LoggedOnUser
+        WindowsVersion   = [string]$d.WindowsVersion
+        FeatureTarget    = [string]$d.FeatureTarget
         WU_Found         = [int]$wu.Found
         WU_Installed     = [int]$wu.Installed
         WU_Failed        = [int]$wu.Failed
@@ -436,7 +442,11 @@ function New-DUJobJson {
         WindowsUpdate = $Config.WindowsUpdate
         Winget        = $Config.Winget
         Chocolatey    = $Config.Chocolatey
+        FeatureUpdates = $Config.FeatureUpdates
+        Approvals     = @()
     }
+    # Freigaben (Funktionsupdates, winget-Hauptversionen); Ringe werden hier in Computernamen aufgelöst
+    try { $job.Approvals = @(Get-DUApprovalJob -Config $Config) } catch { Write-DULog "Freigaben konnten nicht gelesen werden: $($_.Exception.Message)" 'WARN' }
     if ($Config.Cache.Enabled -and $Config.Cache.Share -and (Test-Path -LiteralPath $Config.Cache.Share)) { $job.Cache = @{ Share = [string]$Config.Cache.Share } }
     if ($Selection) {
         # Schlüssel = kurzer Computername (wie $env:COMPUTERNAME auf dem Client)
@@ -4004,6 +4014,7 @@ function Install-DURsatTools {
 . (Join-Path $PSScriptRoot 'Private\Monitoring.ps1')
 . (Join-Path $PSScriptRoot 'Private\Security.ps1')
 . (Join-Path $PSScriptRoot 'Private\ClientSetup.ps1')
+. (Join-Path $PSScriptRoot 'Private\Approvals.ps1')
 
 Export-ModuleMember -Function New-DURdpFile, Stop-DUWorkerRun, Import-DUConfig, Get-DUTargetComputer, Test-DUReachability, Invoke-DomainUpdate, Export-DUReport,
     Install-DUWorker, Uninstall-DUWorker, Get-DUWorkerStatus, Publish-DUWorkerPackage, Import-DUResult,
@@ -4024,4 +4035,5 @@ Export-ModuleMember -Function New-DURdpFile, Stop-DUWorkerRun, Import-DUConfig, 
     Get-DUNetworkTopology, Export-DUNetworkMap, Test-DUPing,
     Get-DUNetDeviceHealth, Get-DUNetDeviceHealthFindings, Read-DUJsonArray, Repair-DUKnownDevice, Get-DUInactiveAccount, Get-DUInactiveFindings, Disable-DUInactiveAccount, Enable-DUInactiveAccount, Get-DUShareAccess, Get-DUShareFindings, Export-DUMonthlySecurityReport, Register-DUSecurityReportSchedule, Unregister-DUSecurityReportSchedule, Get-DUVulnOverview, Get-DUCertificateHealth, Get-DUCertificateFindings, Get-DUMonitorUrl, Set-DUMonitorUrl, Set-DUConfigValue, Get-DUBackupHealth, Get-DUBackupFindings, Export-DUMonitorReport, Get-DUMonitorSettings, Get-DUNetDeviceProbe, Get-DUNetDeviceSettings, Invoke-DURawHttp, Get-DUOobFirmware, Get-DUDriverInventory, Invoke-DUDellCommandUpdate, Export-DUNetDeviceHealthReport, Get-DUFirmwareFromText, Test-DUAdRecycleBin, Enable-DUAdRecycleBin, Get-DUUserRemovalCheck, Remove-DUUser, Get-DUDeletedUser, Restore-DUDeletedUser, Find-DUPrintServer, Get-DUPrinterHealth, Get-DUPrinterHealthData, Get-DUPrinterHealthFindings, Get-DUPrinterHealthSettings, Get-DUPrinterHealthFixPlan, Invoke-DUPrinterHealthFix, Restore-DUPrinterHealthFix, Export-DUPrinterHealthReport, Get-DUPrinterNameSuggestion, Get-DUPrinterVendor, Get-DUPrinterDeviceInfo, Test-DUTcpPort,
     Get-DUDeviceHealth, Get-DUDeviceHealthData, Get-DUDeviceHealthFindings, Get-DUDeviceHealthFixPlan, Invoke-DUDeviceHealthFix, Restore-DUDeviceHealthFix, Export-DUDeviceHealthReport, Test-DULapsSchema, Get-DULapsStatus, Get-DULapsPolicyValues, Initialize-DULaps, Get-DULapsPassword, Reset-DULapsPassword, New-DULocalAdmin, Invoke-DUGpoBaselineInteractive, Test-DUGpoValueInput,
-    Test-DUClientReadiness, Get-DUClientReadinessFindings, Repair-DUClient, Enable-DUWorkerGpo, New-DUWorkerShare, Get-DUWinRMErrorHint
+    Test-DUClientReadiness, Get-DUClientReadinessFindings, Repair-DUClient, Enable-DUWorkerGpo, New-DUWorkerShare, Get-DUWinRMErrorHint,
+    Get-DUApproval, Set-DUApproval, Remove-DUApproval, Get-DUApprovalRequest, Get-DUWindowsVersionStatus, Get-DUFeatureVersionSuggestion
