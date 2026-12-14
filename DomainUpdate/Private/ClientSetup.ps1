@@ -407,6 +407,7 @@ function New-DUWorkerShare {
     $unc = "\\$([System.Net.Dns]::GetHostEntry($env:COMPUTERNAME).HostName)\$ShareName"
     if ($ex) { Write-DULog "Freigabe $ShareName besteht bereits ($($ex.Path))."; return $unc }
     if (-not $PSCmdlet.ShouldProcess($Path, "Freigabe $ShareName anlegen")) { return }
+    Write-DULanguageInfo
     New-Item -ItemType Directory -Path $Path -Force | Out-Null
     $sidDc = (New-Object Security.Principal.SecurityIdentifier((Get-ADDomain).DomainSID.Value + '-515')).Translate([Security.Principal.NTAccount]).Value   # Domänencomputer
     $sidAdm = (New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')).Translate([Security.Principal.NTAccount]).Value

@@ -574,6 +574,12 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Korrektur v5.0.5: ZIP-Pakete als SYSTEM, Server-Cache auf deutschem Windows
+
+- **winget-Pakete im ZIP-Format** (z. B. TeamViewer Host) scheiterten als SYSTEM mit „Failed to extract the contents of the archive“ (`0x8A15005C`). Das ist ein bekanntes winget-Problem mit dem Windows-Shell-Entpacker im SYSTEM-Kontext. Der Worker (v3.5.1) stellt winget im SYSTEM-Profil auf `installBehavior.archiveExtractionMethod = "tar"` um (laut [winget-Einstellungen](https://github.com/microsoft/winget-cli/blob/master/doc/Settings.md), `tar.exe` ist in Windows enthalten). Er macht das vorbeugend vor jeder Installation und, falls der Fehler trotzdem auftritt, mit sofortiger Wiederholung. Übrige winget-Einstellungen bleiben erhalten.
+- **Server-Cache:** Die Rechte wurden mit englischen Kontonamen gesetzt (`BUILTIN\Administrators`, `Domain Computers`, `Everyone`), die es auf deutschem Windows nicht gibt („Identitätsverweise konnten nicht übersetzt werden“). Jetzt setzt das Tool sie sprachunabhängig per SID. Die erkannte Systemsprache und die daraus folgenden Kontonamen stehen im Log, z. B. *Systemsprache de-DE … VORDEFINIERT\Administratoren*.
+- **Server-Cache:** „Parameter Name ist NULL oder leer“ ist behoben. Bei einer Freigabe der Form `\\SERVER\Freigabe` lieferte `Split-Path -Leaf` einen leeren Namen, deshalb wurde die Freigabe nie angelegt.
+
 ## Neu in v5.0.4: Zuverlässige Installation auf den Clients
 
 **Warum Installationen bisher oft nicht ankamen:** Vor der Installation wurde jeder Rechner, auf dem gerade irgendeine Installation lief, komplett ausgelassen. Direkt nach einem Scan läuft unter Windows 11 fast immer kurz der Windows-Modulinstaller (TiWorker) oder ein Defender-Update, deshalb hieß es dann bei allen Zeilen „ausgelassen (Installation lief)“. Das ist behoben:
