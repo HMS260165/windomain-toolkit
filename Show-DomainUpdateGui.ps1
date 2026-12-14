@@ -314,10 +314,14 @@ namespace DUGui34 {
       </MenuItem>
       <MenuItem Header="_Einrichtung">
         <MenuItem Name="GrpWorker" Header="Worker (Update-Agent)">
+          <MenuItem Name="MnuClientCheck" Header="Clients prüfen und reparieren (angehakte, sonst alle) …"/>
+          <MenuItem Name="MnuClientCheckLast" Header="Letzte Clientprüfung anzeigen …"/>
+          <Separator/>
           <MenuItem Name="BtnWDeploy" Header="Worker verteilen / aktualisieren"/>
           <MenuItem Name="BtnWStatus" Header="Worker-Status abfragen"/>
           <MenuItem Name="BtnWRemove" Header="Worker entfernen"/>
           <Separator/>
+          <MenuItem Name="MnuWorkerGpo" Header="Automatisch per Gruppenrichtlinie verteilen (ohne WinRM, repariert sich täglich) …"/>
           <MenuItem Name="BtnWPublish" Header="Ohne WinRM: Paket auf Freigabe legen"/>
           <MenuItem Name="BtnWImport" Header="Ohne WinRM: Ergebnisse von Freigabe lesen"/>
         </MenuItem>
@@ -821,7 +825,7 @@ function Set-Busy([bool]$Busy, [string]$Text) {
                    'BtnRbSet', 'BtnRbGet', 'BtnRbClear', 'BtnActivity', 'MnuHistory', 'MnuResetCache', 'MnuUninstallKB',
                    'MnuKev', 'BtnHLoad', 'BtnHUninstall', 'MnuWol', 'BtnRingRun', 'BtnRingSched', 'BtnRingUnsched', 'BtnNotifyTest',
                    'MnuGmsa', 'MnuSign', 'MnuHttps', 'MnuCacheInit',
-                   'MnuRestartNow', 'MnuShutdownNow', 'MnuSysCollect', 'MnuSwInstall', 'MnuSwUninstall') { $ui[$b].IsEnabled = -not $Busy }
+                   'MnuRestartNow', 'MnuShutdownNow', 'MnuSysCollect', 'MnuSwInstall', 'MnuSwUninstall', 'MnuWorkerGpo') { $ui[$b].IsEnabled = -not $Busy }
     $ui.BtnCancel.IsEnabled = $Busy
     $ui.Progress.IsIndeterminate = $Busy
     if (-not $Busy) { $ui.Progress.Maximum = 1; $ui.Progress.Value = 1 }
@@ -1097,7 +1101,7 @@ $onUpdateDone = {
         if ($s.Status -in 'Busy', 'Unreachable') {
             $short = ($s.ComputerName -split '\.')[0]
             foreach ($p in @($pending | Where-Object { $_.Computer -eq $short -and $_.Result -in 'wartet …', 'läuft …' })) {
-                $p.Result = if ($s.Status -eq 'Busy') { 'ausgelassen (Installation lief)' } else { 'ausgelassen (offline)' }
+                $p.Result = if ($s.Status -eq 'Busy') { "ausgelassen: $(([string]$s.Error) -replace '^Installation lief noch: ', 'lief noch ')" } else { "ausgelassen (offline$(if ($s.Error) { ": $($s.Error)" }))" }
             }
         }
         foreach ($it in @($s.Items)) {
@@ -1315,7 +1319,13 @@ $onWorkerDeploy = {
     param($out)
     foreach ($r in $out) {
         $c = Find-Client $r.ComputerName
-        if ($c) { $c.Worker = if ($r.Action -eq 'Failed') { "Fehler: $($r.Error)" } else { "v$($r.Version) $($r.Action) | $($r.Schedule)" } }
+        if ($c) { $c.Worker = if ($r.Action -eq 'Failed') { "Fehler: $($r.Error)$(if ($r.Hint) { " -> $($r.Hint)" })" } else { "v$($r.Version) $($r.Action) | $($r.Schedule)" } }
+    }
+    $bad = @($out | Where-Object Action -eq 'Failed')
+    if ($bad) {
+        $txt = (@($bad | Select-Object -First 15 | ForEach-Object { "$(($_.ComputerName -split '\.')[0]): $($_.Error)$(if ($_.Hint) { "`n   -> $($_.Hint)" })" })) -join "`n"
+        $q = "Worker auf $($bad.Count) von $(@($out).Count) Rechnern nicht installiert (nach automatischer Wiederholung):`n`n$txt`n`nJetzt die Clientprüfung für diese Rechner öffnen? Sie zeigt die Ursache je Punkt und kann vieles selbst reparieren.`n`nTipp: Einrichtung > Worker > 'Automatisch per Gruppenrichtlinie verteilen' braucht kein WinRM und repariert den Worker täglich selbst."
+        if ([System.Windows.MessageBox]::Show($q, 'Worker verteilen', 'YesNo', 'Warning', 'Yes') -eq 'Yes') { Start-ClientCheck @($bad | ForEach-Object ComputerName) }
     }
 }
 $onWorkerStatus = {
@@ -3988,6 +3998,82 @@ function Show-DeletedUsersGui {
             foreach ($x in $s) { Restore-DUDeletedUser -SamAccountName $x.Login -Confirm:$false }; 'reload' } }
     ) 'Wiederhergestellte Konten sind wieder so aktiv bzw. deaktiviert wie vor dem Löschen.'
 }
+# --- Clientprüfung (Vorprüfung + Reparatur) ----------------------------------------
+function Start-ClientCheck([string[]]$Targets) {
+    $p = @{ ConfigPath = $ui.TxtConfig.Text }; if ($Targets) { $p.ComputerName = $Targets }
+    Start-Detached -Command 'Test-DUClientReadiness' -Params $p -Label "Clientprüfung läuft ($(if ($Targets) { "$(@($Targets).Count) Rechner" } else { 'alle Rechner' }): Netz, WinRM, Rechte, SYSTEM-Testaufgabe, winget …) …" -OnDone {
+        param($out)
+        if ($script:lastDetachedError) { return }
+        # Ergebnis je Rechner auch in der Hauptliste (Spalte Worker) zeigen
+        foreach ($g in @($out | Group-Object Target)) {
+            $c = Find-Client $g.Name; if (-not $c) { continue }
+            $rot = @($g.Group | Where-Object Ampel -eq 'Rot'); $gelb = @($g.Group | Where-Object Ampel -eq 'Gelb')
+            $c.Worker = if ($rot) { "Prüfung: $(@($rot | ForEach-Object Pruefung) -join ', ')" } elseif ($gelb) { "Prüfung ok, Hinweise: $(@($gelb | ForEach-Object Pruefung) -join ', ')" } else { 'Prüfung ok' }
+        }
+        if ($script:ccCtx -and $script:ccCtx.Window.IsVisible) { try { & $script:ccCtx.Reload $script:ccCtx } catch { } } else { Show-ClientCheckGrid }
+    }
+}
+function Start-ClientRepair([object[]]$Rows, [string]$OnlyFix) {
+    $pcs = @($Rows | ForEach-Object Target | Sort-Object -Unique)
+    if (-not $pcs) { return }
+    $fixes = if ($OnlyFix) { @($OnlyFix) } else { @($Rows | Where-Object Fix | ForEach-Object FixText | Sort-Object -Unique) }
+    if (-not $OnlyFix -and -not @($Rows | Where-Object Fix)) { [System.Windows.MessageBox]::Show('Für die markierten Punkte gibt es keine automatische Reparatur. Die Abhilfe steht unten im Detailbereich.', 'Clientprüfung') | Out-Null; return }
+    $q = "Auf $($pcs.Count) Rechner(n) reparieren?`n$((@($pcs | ForEach-Object { ($_ -split '\.')[0] }) | Select-Object -First 10) -join ', ')`n`nSchritte: $($fixes -join ', ')`n`nKein Neustart. Danach wird automatisch neu geprüft."
+    if ([System.Windows.MessageBox]::Show($q, 'Clients reparieren', 'YesNo', 'Question', 'No') -ne 'Yes') { return }
+    $p = @{ ComputerName = $pcs; ConfigPath = $ui.TxtConfig.Text; Confirm = $false }
+    if ($OnlyFix) { $p.Fix = $OnlyFix }
+    Start-Detached -Command 'Repair-DUClient' -Params $p -Label "Repariere $($pcs.Count) Rechner …" -OnDone {
+        param($out)
+        $r = @($out | Where-Object { $_.PSObject.Properties['Steps'] })
+        $txt = (@($r | ForEach-Object { "$(($_.ComputerName -split '\.')[0]): $(if ($_.Ok) { @($_.Steps) -join ', ' } else { "FEHLER $(@($_.Errors) -join '; ')" })" })) -join "`n"
+        if ($txt) { [System.Windows.MessageBox]::Show($txt, 'Reparatur', 'OK', $(if (@($r | Where-Object { -not $_.Ok })) { 'Warning' } else { 'Information' })) | Out-Null }
+        if ($script:ccCtx -and $script:ccCtx.Window.IsVisible) { try { & $script:ccCtx.Reload $script:ccCtx } catch { } }
+    }
+}
+function Show-ClientCheckGrid {
+    $first = @(try { Test-DUClientReadiness -Cached -ConfigPath $ui.TxtConfig.Text } catch { })[0]
+    if (-not $first) { [System.Windows.MessageBox]::Show('Noch keine Clientprüfung vorhanden. Bitte zuerst "Clients prüfen und reparieren" ausführen.', 'Clientprüfung') | Out-Null; return }
+    if ($null -eq $script:ccOnlyIssues) { $script:ccOnlyIssues = $true }
+    $script:ccCtx = $null
+    Show-ActionGrid 'Clientprüfung: kann das Toolkit diese Rechner zuverlässig bedienen?' {
+        $all = @(Test-DUClientReadiness -Cached -ConfigPath $ui.TxtConfig.Text)
+        $bad = @($all | Where-Object { $_.Ampel -in 'Rot', 'Gelb' } | ForEach-Object Computer | Sort-Object -Unique)
+        @($all | Where-Object { -not $script:ccOnlyIssues -or $_.Ampel -in 'Rot', 'Gelb' -or ($_.Id -eq 'C01' -and $_.Computer -notin $bad) } | Sort-Object Computer, Id) } @('@Ampel=Status', 'Computer=Rechner', 'Bereich', 'Pruefung=Prüfung', 'Wert=Ergebnis', 'FixText=Reparatur') @(
+        @{ Label = 'Reparieren …'; Icon = 0xE90F; NeedSel = $true; Default = $true; Act = { param($s, $c) $script:ccCtx = $c; Start-ClientRepair $s } }
+        @{ Label = 'Worker neu installieren'; Icon = 0xE896; NeedSel = $true; Act = { param($s, $c) $script:ccCtx = $c; Start-ClientRepair $s 'InstallWorker' } }
+        @{ Label = 'Neu prüfen'; Icon = 0xE72C; Act = { param($s, $c)
+            $script:ccCtx = $c
+            $pcs = @($s | ForEach-Object Target | Sort-Object -Unique)
+            if (-not $pcs) { $pcs = @($c.All | ForEach-Object Target | Sort-Object -Unique) }
+            Start-ClientCheck $pcs } }
+        @{ Label = 'Nur Probleme an/aus'; Icon = 0xE71C; NoMenu = $true; Act = { param($s) $script:ccOnlyIssues = -not $script:ccOnlyIssues; 'reload' } }
+        @{ Label = 'Anleitung (Microsoft)'; Icon = 0xE897; NeedSel = $true; When = { param($s) [bool]@($s)[0].Doku }; Act = { param($s) Start-Process $s[0].Doku } }
+        @{ Label = 'Per GPO verteilen …'; Icon = 0xE7C3; NoMenu = $true; Act = { param($s) Start-WorkerGpo } }
+    ) 'Prüft genau den Weg, den Updates und Software-Installation nehmen: Netz und WinRM, Adminrechte, Ausführungsrichtlinie, Aufgabenplanung, eine Testaufgabe als SYSTEM, winget als SYSTEM, Lesezugriff auf Cache/Paket, Uhrzeit, Speicher, Worker. Rotes Kreuz = verhindert die Installation, Warndreieck = kann stören. Doppelklick = reparieren (wo möglich), sonst steht die Abhilfe unten.' { param($r)
+        $t = "$($r.Computer) - $($r.Pruefung) ($($r.Bereich), $($r.Ampel))`nErgebnis: $($r.Wert)"
+        if ($r.Hinweis) { $t += "`nAbhilfe: $($r.Hinweis)" }
+        if ($r.FixText) { $t += "`nAutomatische Reparatur: $($r.FixText) (Knopf 'Reparieren …')" }
+        if ($r.Doku) { $t += "`nAnleitung: $($r.Doku)" }
+        $t }
+}
+function Start-WorkerGpo {
+    $cfg = Get-Config
+    $ou = [string]$cfg.Targets.SearchBase; if (-not $ou) { $ou = Get-DUAdContextGui }
+    $intro = "Der Worker wird dann automatisch per Gruppenrichtlinie verteilt, ganz ohne WinRM:`n`n" +
+             "1. Das Client-Paket kommt auf eine Freigabe$(if ($cfg.Deployment.PackageShare) { " ($($cfg.Deployment.PackageShare))" } else { ' (wird als DomainUpdate-Client$ auf diesem Server angelegt, Domänencomputer: Lesen)' }).`n" +
+             "2. GPO 'DomainUpdate - Worker verteilen': installiert sofort beim nächsten Gruppenrichtlinien-Update und prüft danach bei jedem Start und täglich. Fehlt der Worker, ist er veraltet oder beschädigt oder fehlt der Task, wird er repariert.`n" +
+             "3. Nach einem Toolkit-Update holen sich die Clients die neue Version selbst.`n`nProtokoll am Client: C:\ProgramData\DomainUpdate-Setup\install.log`n`nWeiter?"
+    if ([System.Windows.MessageBox]::Show($intro, 'Worker per GPO verteilen', 'YesNo', 'Question', 'Yes') -ne 'Yes') { return }
+    $ou = Show-Input "OU mit den Clients (die GPO wird dort verknüpft):" 'Worker per GPO verteilen' $ou
+    if (-not $ou) { return }
+    Start-Background -Command 'Enable-DUWorkerGpo' -Params @{ TargetOU = $ou.Trim(); ConfigPath = $ui.TxtConfig.Text; Confirm = $false } -Label 'Richte die Worker-Verteilung per GPO ein …' -OnDone {
+        param($out) $r = @($out | Where-Object { $_.PSObject.Properties['GpoName'] })[0]
+        if ($r) { [System.Windows.MessageBox]::Show("Fertig.`n`nGPO: $($r.GpoName)`nOU: $($r.TargetOU)`nPaket: $($r.PackageShare)`n`nDie Clients installieren den Worker beim nächsten Gruppenrichtlinien-Update (spätestens ca. 2 Stunden, sofort mit 'gpupdate /force' am Client oder einem Neustart). Kontrolle: Einrichtung > Worker > Clients prüfen.", 'Worker per GPO verteilen', 'OK', 'Information') | Out-Null }
+    }
+}
+$ui.MnuClientCheck.Add_Click({ try { $t = Get-DevTargets; if ($null -eq $t) { return }; Start-ClientCheck $t } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuClientCheckLast.Add_Click({ try { Show-ClientCheckGrid } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuWorkerGpo.Add_Click({ try { Start-WorkerGpo } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuDevHealth.Add_Click({ try { $t = Get-DevTargets; if ($null -eq $t) { return }; Start-DevHealthCheck $t { param($out) if (-not $script:lastDetachedError) { Show-DevHealthGrid } } } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuDevHealthLast.Add_Click({ try { Show-DevHealthGrid } catch { Add-Log "FEHLER: $(Get-ErrText $_)"; [System.Windows.MessageBox]::Show($_.Exception.Message, 'Geräte-Hygiene') | Out-Null } })
 $ui.MnuDevHealthReport.Add_Click({ try { Start-DevHealthReport } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
@@ -4591,7 +4677,7 @@ $subIcons = @{
     BtnRGpo = 0xE8D7; BtnRRemote = 0xE703; BtnRLocal = 0xE7F4; MnuMgmtIP = 0xE774
     MnuCacheInit = 0xE710; MnuCacheStatus = 0xEDA2; MnuCacheOpen = 0xE838
     MnuKev = 0xE72C; MnuVulnInfo = 0xE946; MnuGmsa = 0xE77B; MnuSign = 0xE8D7; MnuHttps = 0xE72E
-    MnuReadme = 0xE897; MnuAbout = 0xE946; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E
+    MnuReadme = 0xE897; MnuAbout = 0xE946; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E; MnuClientCheck = 0xE9D9; MnuClientCheckLast = 0xE81C; MnuWorkerGpo = 0xE7C3
 }
 try {
     foreach ($top in @($ui.MainMenu.Items)) {

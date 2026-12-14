@@ -302,14 +302,24 @@ $script:RemoteBlock = {
         & icacls.exe $WorkDir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' | Out-Null
 
         $existing = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-        if ($existing -and $existing.State -eq 'Running') { throw 'Ein DomainUpdate-Lauf ist auf diesem Client bereits aktiv.' }
+        if ($existing -and $existing.State -eq 'Running') {
+            # Selbstheilung: ein Lauf, der weit über dem Zeitlimit hängt (z. B. nach Abbruch der Verbindung), wird beendet
+            $since = try { (Get-ScheduledTaskInfo -TaskName $taskName -ErrorAction Stop).LastRunTime } catch { $null }
+            if ($since -and ((Get-Date) - $since).TotalMinutes -gt ($TimeoutMinutes + 15)) {
+                Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 2
+            }
+            else { throw "Ein DomainUpdate-Lauf ist auf diesem Client bereits aktiv (seit $(if ($since) { $since.ToString('HH:mm') } else { '?' }))." }
+        }
         if ($existing) { Unregister-ScheduledTask -TaskName $taskName -Confirm:$false }
 
         $workerPath = Join-Path $WorkDir 'Worker.ps1'
         $resultPath = Join-Path $WorkDir 'result.json'
         Set-Content -Path $workerPath -Value $WorkerText -Encoding UTF8
         Set-Content -Path (Join-Path $WorkDir 'job.json') -Value $JobJson -Encoding UTF8
-        Remove-Item $resultPath, (Join-Path $WorkDir 'worker.log'), (Join-Path $WorkDir 'status.txt'), (Join-Path $WorkDir 'dl.txt') -ErrorAction SilentlyContinue
+        # vorheriges Log aufheben (Fehlersuche), statt es zu löschen
+        if (Test-Path (Join-Path $WorkDir 'worker.log')) { Move-Item (Join-Path $WorkDir 'worker.log') (Join-Path $WorkDir 'worker.prev.log') -Force -ErrorAction SilentlyContinue }
+        Remove-Item $resultPath, (Join-Path $WorkDir 'status.txt'), (Join-Path $WorkDir 'dl.txt'), (Join-Path $WorkDir 'cancel.txt') -ErrorAction SilentlyContinue
 
         $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$workerPath`" -WorkDir `"$WorkDir`""
         $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
@@ -701,12 +711,22 @@ function Invoke-DomainUpdate {
     if ($localTargets) { Write-DULog "Lokaler Computer ($($localTargets -join ', ')) wird standalone bearbeitet." }
     $online = @($localTargets) + @($remoteOnline)
 
-    # --- Läuft dort gerade eine Installation? Dann diesen Computer auslassen ---------
+    # --- Läuft dort gerade eine Installation? Erst warten, nur wer dann noch beschäftigt ist, wird ausgelassen ---
     $busyRows = @{}
     if (-not $ScanOnly -and -not $IgnoreBusy -and $cfg.Execution.SkipIfBusy -ne $false -and $online) {
         Write-DULog "Prüfe, ob auf den Zielen gerade eine Installation läuft ..."
-        foreach ($a in @(Get-DUInstallActivity -ComputerName $online -Credential $Credential -Quiet)) {
-            if ($a.Busy) { $busyRows[($a.ComputerName -split '\.')[0].ToUpper()] = $a.Reasons }
+        $waitMin = if ($null -ne $cfg.Execution.BusyWaitMinutes) { [int]$cfg.Execution.BusyWaitMinutes } else { 5 }
+        $until = (Get-Date).AddMinutes($waitMin)
+        $check = $online; $first = $true
+        while ($check) {
+            $busyRows = @{}
+            foreach ($a in @(Get-DUInstallActivity -ComputerName $check -Credential $Credential -Quiet)) {
+                if ($a.Busy) { $busyRows[($a.ComputerName -split '\.')[0].ToUpper()] = $a.Reasons }
+            }
+            if (-not $busyRows.Count -or (Get-Date) -ge $until) { break }
+            if ($first) { Write-DULog ("Installation läuft gerade auf: {0} - warte bis zu {1} min und prüfe alle 30 s erneut ..." -f (($busyRows.GetEnumerator() | ForEach-Object { "$($_.Key) ($($_.Value -join ', '))" }) -join '; '), $waitMin) 'WARN'; $first = $false }
+            Start-Sleep -Seconds 30
+            $check = @($check | Where-Object { $busyRows.ContainsKey(($_ -split '\.')[0].ToUpper()) })
         }
         if ($busyRows.Count) {
             $isBusy = { param($n) $busyRows.ContainsKey(($n -split '\.')[0].ToUpper()) }
@@ -714,8 +734,9 @@ function Invoke-DomainUpdate {
             $remoteOnline  = @($remoteOnline  | Where-Object { -not (& $isBusy $_) })
             $busyTargets   = @($online | Where-Object { & $isBusy $_ })
             $online = @($localTargets) + @($remoteOnline)
-            foreach ($b in $busyTargets) { Write-DULog "$b : Busy - Installation läuft bereits ($($busyRows[($b -split '\.')[0].ToUpper()])), wird ausgelassen" 'WARN' }
+            foreach ($b in $busyTargets) { Write-DULog "$b : Busy - nach $waitMin min immer noch beschäftigt ($($busyRows[($b -split '\.')[0].ToUpper()] -join ', ')), wird ausgelassen. Später erneut starten oder 'Trotzdem installieren'." 'WARN' }
         }
+        elseif (-not $first) { Write-DULog 'Alle Ziele sind jetzt frei, Installation startet.' 'OK' }
     }
 
     # --- Server-Cache vorab füllen: kurzer Scan, dann lädt der Server alles Benötigte einmal herunter ---
@@ -833,7 +854,7 @@ function Invoke-DomainUpdate {
     $inventory = New-Object System.Collections.Generic.List[object]
 
     foreach ($c in @($targets | Where-Object { $busyRows.Count -and $busyRows.ContainsKey(($_ -split '\.')[0].ToUpper()) })) {
-        $summary.Add([pscustomobject]@{ ComputerName = $c; Status = 'Busy'; Error = "Installation läuft bereits: $($busyRows[($c -split '\.')[0].ToUpper()])" })
+        $summary.Add([pscustomobject]@{ ComputerName = $c; Status = 'Busy'; Error = "Installation lief noch: $(@($busyRows[($c -split '\.')[0].ToUpper()]) -join ', ')" })
     }
     foreach ($c in $offline) {
         $summary.Add([pscustomobject]@{ ComputerName = $c; Status = 'Unreachable'; Error = $reason[$c] })
@@ -1268,10 +1289,30 @@ function Install-DUWorker {
 
     $jobJson = New-DUJobJson -Config $cfg -ScanOnly ($cfg.Deployment.Schedule.Mode -eq 'Scan') -Scheduled
     Write-DULog "Verteile Worker v$(Get-DUWorkerVersion) auf $($targets.Count) Ziele ..."
-    $p = @{ ComputerName = $targets; ScriptBlock = $script:InstallRemoteBlock; Credential = $Credential
+    $retries = if ($null -ne $cfg.Execution.InstallRetries) { [int]$cfg.Execution.InstallRetries } else { 2 }
+    $delay   = if ($cfg.Execution.RetryDelaySeconds) { [int]$cfg.Execution.RetryDelaySeconds } else { 30 }
+    $p = @{ ScriptBlock = $script:InstallRemoteBlock; Credential = $Credential
             ThrottleLimit = $cfg.Execution.ThrottleLimit; Port = $cfg.Execution.WinRMPort
             ArgumentList = (Get-DUInstallerText), (Get-DUWorkerText), $jobJson, $cfg.Execution.WorkDir, $false, [bool]$Force }
-    foreach ($r in Invoke-DUOnTargets @p) { ConvertTo-DUDeployResult $r }
+    # Vorübergehende Fehler (Rechner wacht gerade auf, WinRM noch nicht bereit, Zeitüberschreitung) automatisch wiederholen
+    $todo = $targets; $final = @{}
+    for ($try = 0; $try -le $retries -and $todo; $try++) {
+        if ($try) {
+            $w = $delay * [math]::Pow(2, $try - 1)
+            Write-DULog "Wiederhole Worker-Verteilung für $($todo.Count) Rechner in $w s (Versuch $($try + 1) von $($retries + 1)): $($todo -join ', ')" 'WARN'
+            Start-Sleep -Seconds $w
+        }
+        $again = @()
+        foreach ($r in @(Invoke-DUOnTargets -ComputerName $todo @p)) {
+            $err = if ($r.Ok) { [string]$r.Data.Error } else { [string]$r.Error }
+            $failed = -not $r.Ok -or ($r.Data -and $r.Data.Action -eq 'Failed')
+            $key = @($todo | Where-Object { ($_ -split '\.')[0] -eq ($r.ComputerName -split '\.')[0] })[0]; if (-not $key) { $key = $r.ComputerName }
+            $final[$key] = $r
+            if ($failed -and $try -lt $retries -and (Test-DUTransientError $err)) { $again += $key }
+        }
+        $todo = $again
+    }
+    foreach ($k in $final.Keys) { ConvertTo-DUDeployResult $final[$k] }
 }
 
 function Uninstall-DUWorker {
@@ -1294,12 +1335,14 @@ function ConvertTo-DUDeployResult {
     param($R)
     $o = if ($R.Ok -and $R.Data) {
         [pscustomobject]@{ ComputerName = $R.ComputerName; Action = $R.Data.Action; Version = $R.Data.Version
-                           PreviousVersion = $R.Data.PreviousVersion; Schedule = $R.Data.Schedule; Error = $R.Data.Error }
+                           PreviousVersion = $R.Data.PreviousVersion; Schedule = $R.Data.Schedule; Error = $R.Data.Error
+                           Hint = $(if ($R.Data.Hint) { [string]$R.Data.Hint } else { Get-DUWinRMErrorHint ([string]$R.Data.Error) }); Steps = (@($R.Data.Steps) -join '; ') }
     } else {
-        [pscustomobject]@{ ComputerName = $R.ComputerName; Action = 'Failed'; Version = ''; PreviousVersion = ''; Schedule = ''; Error = $R.Error }
+        [pscustomobject]@{ ComputerName = $R.ComputerName; Action = 'Failed'; Version = ''; PreviousVersion = ''; Schedule = ''; Error = $R.Error
+                           Hint = (Get-DUWinRMErrorHint ([string]$R.Error)); Steps = '' }
     }
     $lvl = if ($o.Action -eq 'Failed') { 'ERROR' } else { 'OK' }
-    Write-DULog ("{0} : Worker {1} v{2} {3} {4}" -f $o.ComputerName, $o.Action, $o.Version, $o.Schedule, $o.Error) $lvl
+    Write-DULog ("{0} : Worker {1} v{2} {3} {4}{5}{6}" -f $o.ComputerName, $o.Action, $o.Version, $o.Schedule, $o.Error, $(if ($o.Steps) { " [$($o.Steps)]" }), $(if ($o.Hint) { " -> $($o.Hint)" })) $lvl
     $o
 }
 
@@ -1953,9 +1996,11 @@ $script:ActivityBlock = {
     $procs = @(Get-CimInstance Win32_Process -Filter "Name='msiexec.exe' OR Name='TiWorker.exe' OR Name='wusa.exe' OR Name='winget.exe' OR Name='choco.exe' OR Name='MoUsoCoreWorker.exe' OR Name='DismHost.exe'" -ErrorAction SilentlyContinue)
     $msi = @($procs | Where-Object { $_.Name -eq 'msiexec.exe' -and $_.CommandLine -match '(?i)\s[/-](i|x|p|f|update|package|uninstall)\b' })
     if ($msi) { $busy.Add("MSI-Installation ($($msi.Count))") }
-    if ($procs | Where-Object Name -eq 'TiWorker.exe')  { $busy.Add('Windows-Komponenten werden installiert (TiWorker)') }
+    # TiWorker/DISM laufen nach fast jedem Scan oder Defender-Update im Hintergrund weiter -> nur Hinweis, nicht 'beschäftigt'
+    # (blockiert tatsächlich eine Installation, meldet das die Windows-Update-API über IsBusy bzw. der Worker wartet selbst)
+    if ($procs | Where-Object Name -eq 'TiWorker.exe')  { $hint.Add('Windows-Modulinstaller aktiv (TiWorker)') }
     if ($procs | Where-Object Name -eq 'wusa.exe')      { $busy.Add('wusa (Update-Paket) läuft') }
-    if ($procs | Where-Object Name -eq 'DismHost.exe')  { $busy.Add('DISM läuft') }
+    if ($procs | Where-Object Name -eq 'DismHost.exe')  { $hint.Add('DISM aktiv') }
     if ($procs | Where-Object Name -eq 'winget.exe')    { $busy.Add('winget läuft') }
     if ($procs | Where-Object Name -eq 'choco.exe')     { $busy.Add('Chocolatey läuft') }
     if ($procs | Where-Object Name -eq 'MoUsoCoreWorker.exe') { $hint.Add('Update-Dienst (USO) aktiv') }
@@ -3931,6 +3976,7 @@ function Install-DURsatTools {
 . (Join-Path $PSScriptRoot 'Private\NetDeviceHygiene.ps1')
 . (Join-Path $PSScriptRoot 'Private\Monitoring.ps1')
 . (Join-Path $PSScriptRoot 'Private\Security.ps1')
+. (Join-Path $PSScriptRoot 'Private\ClientSetup.ps1')
 
 Export-ModuleMember -Function New-DURdpFile, Stop-DUWorkerRun, Import-DUConfig, Get-DUTargetComputer, Test-DUReachability, Invoke-DomainUpdate, Export-DUReport,
     Install-DUWorker, Uninstall-DUWorker, Get-DUWorkerStatus, Publish-DUWorkerPackage, Import-DUResult,
@@ -3950,4 +3996,5 @@ Export-ModuleMember -Function New-DURdpFile, Stop-DUWorkerRun, Import-DUConfig, 
     Get-DUAdHealth, Get-DUAdHealthData, Invoke-DUAdHealthFix, Get-DUAdHealthFixPlan, Get-DUAdHealthScript, Export-DUAdHealthReport,
     Get-DUNetworkTopology, Export-DUNetworkMap, Test-DUPing,
     Get-DUNetDeviceHealth, Get-DUNetDeviceHealthFindings, Read-DUJsonArray, Repair-DUKnownDevice, Get-DUInactiveAccount, Get-DUInactiveFindings, Disable-DUInactiveAccount, Enable-DUInactiveAccount, Get-DUShareAccess, Get-DUShareFindings, Export-DUMonthlySecurityReport, Register-DUSecurityReportSchedule, Unregister-DUSecurityReportSchedule, Get-DUVulnOverview, Get-DUCertificateHealth, Get-DUCertificateFindings, Get-DUMonitorUrl, Set-DUMonitorUrl, Set-DUConfigValue, Get-DUBackupHealth, Get-DUBackupFindings, Export-DUMonitorReport, Get-DUMonitorSettings, Get-DUNetDeviceProbe, Get-DUNetDeviceSettings, Invoke-DURawHttp, Get-DUOobFirmware, Get-DUDriverInventory, Invoke-DUDellCommandUpdate, Export-DUNetDeviceHealthReport, Get-DUFirmwareFromText, Test-DUAdRecycleBin, Enable-DUAdRecycleBin, Get-DUUserRemovalCheck, Remove-DUUser, Get-DUDeletedUser, Restore-DUDeletedUser, Find-DUPrintServer, Get-DUPrinterHealth, Get-DUPrinterHealthData, Get-DUPrinterHealthFindings, Get-DUPrinterHealthSettings, Get-DUPrinterHealthFixPlan, Invoke-DUPrinterHealthFix, Restore-DUPrinterHealthFix, Export-DUPrinterHealthReport, Get-DUPrinterNameSuggestion, Get-DUPrinterVendor, Get-DUPrinterDeviceInfo, Test-DUTcpPort,
-    Get-DUDeviceHealth, Get-DUDeviceHealthData, Get-DUDeviceHealthFindings, Get-DUDeviceHealthFixPlan, Invoke-DUDeviceHealthFix, Restore-DUDeviceHealthFix, Export-DUDeviceHealthReport, Test-DULapsSchema, Get-DULapsStatus, Get-DULapsPolicyValues, Initialize-DULaps, Get-DULapsPassword, Reset-DULapsPassword, New-DULocalAdmin, Invoke-DUGpoBaselineInteractive, Test-DUGpoValueInput
+    Get-DUDeviceHealth, Get-DUDeviceHealthData, Get-DUDeviceHealthFindings, Get-DUDeviceHealthFixPlan, Invoke-DUDeviceHealthFix, Restore-DUDeviceHealthFix, Export-DUDeviceHealthReport, Test-DULapsSchema, Get-DULapsStatus, Get-DULapsPolicyValues, Initialize-DULaps, Get-DULapsPassword, Reset-DULapsPassword, New-DULocalAdmin, Invoke-DUGpoBaselineInteractive, Test-DUGpoValueInput,
+    Test-DUClientReadiness, Get-DUClientReadinessFindings, Repair-DUClient, Enable-DUWorkerGpo, New-DUWorkerShare, Get-DUWinRMErrorHint
