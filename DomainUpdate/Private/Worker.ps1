@@ -15,8 +15,8 @@ param(
     [switch]$Scheduled
 )
 
-# DU-WORKER-VERSION: 3.6.0
-$WorkerVersion = '3.6.0'
+# DU-WORKER-VERSION: 3.6.1
+$WorkerVersion = '3.6.1'
 
 $ErrorActionPreference = 'Stop'
 $suffix     = if ($Scheduled) { '-scheduled' } else { '' }
@@ -871,6 +871,13 @@ $result = [ordered]@{
 }
 
 # Nur ein Lauf gleichzeitig (Push und geplanter Lauf teilen sich die WU-API)
+function Write-WPowerGuard {
+    # Schutzskript (vom Server im Job mitgeliefert) als Reboot.ps1 ablegen; liefert den Pfad
+    $gs = Join-Path $WorkDir 'Reboot.ps1'
+    [IO.File]::WriteAllText($gs, [string]$job.PowerGuard, (New-Object Text.UTF8Encoding($true)))
+    $gs
+}
+
 $mutex = New-Object System.Threading.Mutex($false, 'Global\DomainUpdateWorker')
 $haveLock = $false
 $job = $null
@@ -954,18 +961,47 @@ finally {
                     if ($when -le (Get-Date).AddMinutes(1)) { $when = $when.AddDays(1) }
                     $delay = [int]$job.Reboot.DelayMinutes
                     $msg = (([string]$job.Reboot.Message) -f $delay) -replace '"', "'"
-                    $act = New-ScheduledTaskAction -Execute 'shutdown.exe' -Argument "/r /t $($delay * 60) /c `"$msg`" /d p:2:17"
                     $pri = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-                    Register-ScheduledTask -TaskName 'DomainUpdate-Reboot' -Action $act -Trigger (New-ScheduledTaskTrigger -Once -At $when) -Principal $pri `
-                        -Description "DomainUpdate: geplanter Neustart $($when.ToString('dd.MM.yyyy HH:mm'))" -Force | Out-Null
-                    @{ At = $when.ToString('s'); WarnMinutes = $delay; OnlyIfRequired = $false } | ConvertTo-Json | Set-Content (Join-Path $WorkDir 'reboot.json') -Encoding UTF8
+                    if ($job.PowerGuard) {
+                        # Schutzskript: wartet zur geplanten Zeit, falls noch eine Installation läuft
+                        $gs = Write-WPowerGuard
+                        @{ At = $when.ToString('s'); WarnMinutes = $delay; Message = [string]$job.Reboot.Message; OnlyIfRequired = $false; Action = 'Restart'
+                           MaxWaitMinutes = $(if ($job.PowerWait) { [int]$job.PowerWait } else { 60 }); Source = 'geplant nach Updates' } | ConvertTo-Json | Set-Content (Join-Path $WorkDir 'reboot.json') -Encoding UTF8
+                        $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$gs`" -ConfigFile reboot.json"
+                        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 6)
+                        Register-ScheduledTask -TaskName 'DomainUpdate-Reboot' -Action $act -Trigger (New-ScheduledTaskTrigger -Once -At $when) -Principal $pri -Settings $set `
+                            -Description "DomainUpdate: geplanter Neustart $($when.ToString('dd.MM.yyyy HH:mm'))" -Force | Out-Null
+                    }
+                    else {
+                        $act = New-ScheduledTaskAction -Execute 'shutdown.exe' -Argument "/r /t $($delay * 60) /c `"$msg`" /d p:2:17"
+                        Register-ScheduledTask -TaskName 'DomainUpdate-Reboot' -Action $act -Trigger (New-ScheduledTaskTrigger -Once -At $when) -Principal $pri `
+                            -Description "DomainUpdate: geplanter Neustart $($when.ToString('dd.MM.yyyy HH:mm'))" -Force | Out-Null
+                        @{ At = $when.ToString('s'); WarnMinutes = $delay; OnlyIfRequired = $false } | ConvertTo-Json | Set-Content (Join-Path $WorkDir 'reboot.json') -Encoding UTF8
+                    }
                     $result.RebootAction = "Geplant $($when.ToString('dd.MM.yyyy HH:mm'))"
                 }
                 else {
                     $delay = [int]$job.Reboot.DelayMinutes
                     $msg = ([string]$job.Reboot.Message) -f $delay
-                    & shutdown.exe /r /t ($delay * 60) /c $msg /d p:2:17 | Out-Null
-                    $result.RebootAction = if ($LASTEXITCODE -eq 0) { "Scheduled (+$delay min)" } else { "Failed ($LASTEXITCODE)" }
+                    if ($job.PowerGuard) {
+                        # Schutzskript als eigene SYSTEM-Aufgabe: startet erst, wenn dieser Lauf (Mutex) und
+                        # jede andere Installation beendet ist, und überwacht die Vorwarnzeit
+                        $gs = Write-WPowerGuard
+                        @{ Action = 'Restart'; WarnMinutes = $delay; Message = [string]$job.Reboot.Message; OnlyIfRequired = $false
+                           MaxWaitMinutes = $(if ($job.PowerWait) { [int]$job.PowerWait } else { 60 }); Source = 'nach Updates'; Reason = 'p:2:17' } |
+                            ConvertTo-Json | Set-Content (Join-Path $WorkDir 'power-now.json') -Encoding UTF8
+                        $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$gs`" -ConfigFile power-now.json"
+                        $pri = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+                        $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 6) -MultipleInstances IgnoreNew
+                        Register-ScheduledTask -TaskName 'DomainUpdate-PowerNow' -Action $act -Principal $pri -Settings $set -Force `
+                            -Description 'DomainUpdate: Neustart nach Updates - wartet auf laufende Installationen' | Out-Null
+                        Start-ScheduledTask -TaskName 'DomainUpdate-PowerNow'
+                        $result.RebootAction = "Scheduled (+$delay min nach Ende aller Installationen)"
+                    }
+                    else {
+                        & shutdown.exe /r /t ($delay * 60) /c $msg /d p:2:17 | Out-Null
+                        $result.RebootAction = if ($LASTEXITCODE -eq 0) { "Scheduled (+$delay min)" } else { "Failed ($LASTEXITCODE)" }
+                    }
                 }
             }
             elseif ($mode -ne 'None') { $result.RebootAction = 'NotNeeded' }

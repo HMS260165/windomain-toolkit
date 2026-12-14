@@ -96,6 +96,7 @@ DomainUpdate\
    ├─ Private\Policy.ps1             Gruppenrichtlinien, Kennwortrichtlinie, Laufwerkszuordnungen und Vorschläge
    ├─ Private\Extras.ps1             Sicherheitsampel, Lizenzen/Garantie, Änderungserkennung, zeitgesteuerte Doku
    ├─ Private\Install-DUClient.ps1   Installiert den Worker dauerhaft auf einem Client (WinRM oder GPO)
+   ├─ Private\PowerGuard.ps1        Schutz: Neustart/Herunterfahren wartet, bis laufende Installationen durch sind
    └─ Config\DomainUpdate.config.psd1  Alle Einstellungen (wird beim ersten Start aus DomainUpdate.config.default.psd1 angelegt)
 ```
 
@@ -366,15 +367,15 @@ Grundlage ist der letzte Scan plus die Ergebnisse der Installationen danach. Die
 
 **Sofort:** Menü *Computer › Neustart / Herunterfahren › Angehakte jetzt neu starten / herunterfahren* (auch im Rechtsklickmenü und im Detailfenster) bzw. `Neustart\Neustart-Jetzt.cmd`. Abgefragt wird die Vorwarnung in Minuten (0 = sofort); danach zeigt eine Rückfrage **alle Einstellungen** (Aktion, Computer, Server dabei, Vorwarnung, Verhalten bei laufender Installation) – Standardknopf ist „Nein“. Das gilt auch für *Neustart planen*, die CMDs und die Neustart-Angaben beim Installieren.
 
-**Neustart nach Updates steht standardmäßig auf „aus“ (None)** – in der GUI, in `Updates\Update-Lokal.cmd`, in der Konfiguration (`Reboot.Mode = 'None'`) und bei den Ringen. „Nur wenn nötig“ (IfRequired) oder „immer“ (Force) muss bewusst gewählt werden. Läuft auf einem Rechner gerade eine Installation, wird er ausgelassen und im Protokoll gemeldet; mit `!` hinter der Zahl (z. B. `5!`) bzw. `-Force` trotzdem.
+**Neustart nach Updates steht standardmäßig auf „aus“ (None)** – in der GUI, in `Updates\Update-Lokal.cmd`, in der Konfiguration (`Reboot.Mode = 'None'`) und bei den Ringen. „Nur wenn nötig“ (IfRequired) oder „immer“ (Force) muss bewusst gewählt werden. Läuft auf einem Rechner gerade eine Installation, **wartet der Neustart, bis sie durch ist**, und startet dann mit Vorwarnung (ab v5.1.1, siehe unten). Die Spalte „Neustart“ zeigt dann „WARTET auf Installation (…)“; abbrechen mit *Geplante oder wartende Neustarts abbrechen*. Mit `!` hinter der Zahl (z. B. `5!`) bzw. `-Force` sofort ohne Prüfung.
 
 **Geplant und wiederkehrend:** Neustart-Optionen unten im Tab ①: Datum (leer = heute bzw. morgen), Uhrzeit, Vorwarnung, „nur wenn nötig“, dazu **einmalig / täglich / wöchentlich** und **Neustart / Herunterfahren**. Wöchentlich gilt der Wochentag des gewählten Datums. Einmalige Termine laufen als Aufgabe `DomainUpdate-Reboot`, wiederkehrende als eigene Aufgabe `DomainUpdate-RebootRecurring` – beide können nebeneinander bestehen. Die Aktionen stehen im Menü *Neustart*.
 
 | Schaltfläche | Wirkung |
 |---|---|
-| **Planen** | Legt auf den angehakten Computern die SYSTEM-Aufgabe an. Zum Termin wird (bei „nur wenn nötig“ nur bei ausstehendem Neustart) mit Vorwarnung neu gestartet. Läuft zu dem Zeitpunkt noch eine Installation, wartet der Neustart bis zu 60 Minuten. Server sind erlaubt, die Abfrage warnt dann ausdrücklich. |
+| **Planen** | Legt auf den angehakten Computern die SYSTEM-Aufgabe an. Zum Termin wird (bei „nur wenn nötig“ nur bei ausstehendem Neustart) mit Vorwarnung neu gestartet. Läuft zu dem Zeitpunkt noch eine Installation, wartet der Neustart, bis sie durch ist. Server sind erlaubt, die Abfrage warnt dann ausdrücklich. |
 | **Geplante anzeigen** | Spalte „Neustart“: Termin, Zustand (geplant / ausgeführt / abgelaufen), ob ein Neustart aussteht, letzter Start, angemeldeter Benutzer |
-| **Geplante abbrechen** | Entfernt einmalige und wiederkehrende Aufgaben und stoppt einen laufenden Countdown (`shutdown /a`). Nur den einmaligen: `Clear-DURebootSchedule -KeepRecurring` |
+| **Geplante oder wartende Neustarts abbrechen** | Entfernt einmalige und wiederkehrende Aufgaben, beendet einen Neustart, der auf eine Installation wartet (`DomainUpdate-PowerNow`), und stoppt einen laufenden Countdown (`shutdown /a`). Nur den einmaligen: `Clear-DURebootSchedule -KeepRecurring` |
 | **erst zum Termin** | Scannen/Installieren starten nach dem Update nicht sofort neu, sondern legen den Termin an. Für Server gilt weiterhin das Häkchen „auch Server“. |
 
 Ohne GUI: `Neustart\Neustart-Planen.cmd`, `Neustart\Neustart-Anzeigen.cmd` bzw.
@@ -575,6 +576,21 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 **Lokales Admin-Konto WS_Admin**: Empfohlen ist **Windows LAPS** (Menü *Sicherheit → WS_Admin per Windows LAPS einrichten* bzw. `LAPS-Einrichten.cmd`). Das Tool erweitert auf Wunsch einmalig das AD-Schema (nicht rückgängig zu machen, Schema-Admins), gibt den Computern der gewählten OUs das Recht, ihr Kennwort ins AD zu schreiben, und legt die GPO *DomainUpdate - LAPS* an (Sicherung im AD verschlüsselt, Wechsel alle 30 Tage, 16 Zeichen, nach Benutzung neu setzen und abmelden). Auf Windows 11 24H2 und Server 2025 legt Windows das Konto **WS_Admin selbst an** und verwaltet es (automatische Kontoverwaltung). Kennwort anzeigen bzw. sofort neu setzen: *LAPS: Stand / Kennwort anzeigen* – Kennwörter werden nie protokolliert. Ohne LAPS gibt es als Notlösung *lokales Konto WS_Admin anlegen* (eigenes Zufallskennwort je Gerät, nur einmal angezeigt, nicht gespeichert).
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
+
+## Neu in v5.1.1: Kein Neustart während einer Installation
+
+Vorher konnte ein Neustart oder ein Herunterfahren eine laufende Installation unterbrechen: Der sofortige Befehl ließ beschäftigte Rechner nur aus, der geplante Neustart startete nach 60 Minuten Wartezeit trotzdem, und der Neustart direkt nach den Updates (auch beim zeitgesteuerten Wochenlauf und nach Wake-on-LAN) prüfte gar nicht.
+
+Jetzt läuft **jeder** Neustart und jedes Herunterfahren, das das Toolkit auslöst, über ein Schutzskript auf dem Ziel (`Reboot.ps1`, als SYSTEM-Aufgabe):
+
+1. **Prüfen:** Läuft der DomainUpdate-Worker, installiert Windows Update, läuft eine MSI-Installation, wusa, winget, Chocolatey, ein Funktionsupdate (SetupHost) oder arbeitet TiWorker (CPU-Last, nicht nur vorhanden)?
+2. **Warten und melden:** Wenn ja, wartet der Neustart, **bis die Installation durch ist**. Gemeldet wird das im Protokoll und in der Spalte „Neustart“ („WARTET auf Installation (…)“), unter *Geplante Neustarts anzeigen* („wartet auf Installation“) und einmal als Hinweis an angemeldete Benutzer. In `reboot.log` auf dem Ziel steht jeder Schritt.
+3. **Neu starten:** Danach mit der eingestellten Vorwarnung. Startet **während der Vorwarnzeit** eine Installation, wird der Countdown angehalten (`shutdown /a`) und nach deren Ende neu ausgelöst.
+4. **Abbrechen:** jederzeit mit *Computer › Neustart / Herunterfahren › Geplante oder wartende Neustarts abbrechen*, `Neustart\Neustart-Anzeigen.cmd` bzw. `Clear-DURebootSchedule`.
+
+Optional eine Höchstwartezeit: `Reboot.MaxBusyWaitMinutes` (Standard `0` = warten, bis die Installation durch ist; z. B. `120` = höchstens zwei Stunden, danach entfällt der Neustart mit Eintrag im Protokoll). `-Force` bzw. `5!` in der GUI startet weiterhin sofort ohne Prüfung.
+
+Für den zeitgesteuerten Wochenlauf (Worker 3.6.1) wird das Schutzskript mit dem Job verteilt: nach dem Update einmal *Worker verteilen* bzw. den Zeitplan neu verteilen. Bis dahin verhält sich ein Client dort wie bisher.
 
 ## Neu in v5.1.0: Funktionsupdates und große Versionssprünge genehmigen
 

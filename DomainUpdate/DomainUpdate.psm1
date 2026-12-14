@@ -456,6 +456,8 @@ function New-DUJobJson {
     }
     if ($Scheduled) {
         $job.Reboot      = $Config.Reboot
+        $job.PowerGuard  = $script:DUPowerGuardScript
+        $job.PowerWait   = Get-DUPowerWaitMinutes $Config
         $job.ResultShare = [string]$Config.Deployment.ResultShare
         $job.Schedule    = $Config.Deployment.Schedule
     }
@@ -903,32 +905,28 @@ function Invoke-DomainUpdate {
             if ($row.OS -like '*Server*' -and -not $cfg.Reboot.Servers) { $row.RebootAction = 'Skipped (Server: bitte manuell neu starten)'; continue }
             if ($woken -contains $row.ComputerName -and $cfg.WakeOnLan.ShutdownAfter -and -not $row.LoggedOnUser) {
                 # per WoL geweckt und niemand angemeldet: herunterfahren statt neu starten (Updates werden dabei abgeschlossen)
-                $sd = { & shutdown.exe /s /t 300 /c 'DomainUpdate: Updates installiert, Computer wird heruntergefahren.' /d p:2:17 | Out-Null; $LASTEXITCODE }
-                $r = @(Invoke-DUOnTargets -ComputerName $row.ComputerName -ScriptBlock $sd -Credential $Credential)[0]
-                $row.RebootAction = if ($r.Ok) { 'Herunterfahren (+5 min, war per WoL geweckt)' } else { "Failed: $($r.Error)" }
+                $r = @(Start-DUGuardedPower -ComputerName $row.ComputerName -Mode Shutdown -WarnMinutes 5 -Message 'DomainUpdate: Updates installiert, Computer wird in {0} Minuten heruntergefahren.' `
+                        -MaxWaitMinutes (Get-DUPowerWaitMinutes $cfg) -WorkDir $cfg.Execution.WorkDir -Source 'nach Updates, WoL' -Credential $Credential)[0]
+                $row.RebootAction = if ($r.Ok -and $r.Data.Busy) { "Herunterfahren wartet auf Installation ($($r.Data.Busy))" } elseif ($r.Ok) { 'Herunterfahren (+5 min, war per WoL geweckt)' } else { "Failed: $($r.Error)" }
                 Write-DULog "$($row.ComputerName) : Neustart $($row.RebootAction)"
                 continue
             }
             if ($rebootWhen) {
                 # Zeitgesteuert: Aufgabe auf dem Ziel, prüft zur geplanten Zeit selbst, ob der Neustart noch nötig ist
                 $r = @(Invoke-DUOnTargets -ComputerName $row.ComputerName -ScriptBlock $script:RebootSetBlock -Credential $Credential `
-                        -ArgumentList $rebootWhen.ToString('yyyy-MM-ddTHH:mm'), ([int]$cfg.Reboot.DelayMinutes), ([string]$cfg.Reboot.Message), ($cfg.Reboot.Mode -ne 'Force'), $cfg.Execution.WorkDir)[0]
+                        -ArgumentList $rebootWhen.ToString('yyyy-MM-ddTHH:mm'), ([int]$cfg.Reboot.DelayMinutes), ([string]$cfg.Reboot.Message), ($cfg.Reboot.Mode -ne 'Force'), $cfg.Execution.WorkDir, 'Once', @(), 'Restart', $script:DUPowerGuardScript, (Get-DUPowerWaitMinutes $cfg))[0]
                 $row.RebootAction = if ($r.Ok) { "Geplant $($r.Data.At)" } else { "Failed: $($r.Error)" }
                 Write-DULog "$($row.ComputerName) : Neustart $($row.RebootAction)"
                 continue
             }
             if ($cfg.Reboot.SkipIfUserLoggedOn -and $row.LoggedOnUser) { $row.RebootAction = "Skipped (User $($row.LoggedOnUser))"; continue }
             try {
-                $rb = { param($s, $m) & shutdown.exe /r /t $s /c $m /d p:2:17 | Out-Null; $LASTEXITCODE }
-                if (Test-DUIsLocal $row.ComputerName) {
-                    $code = & $rb $delaySec $msg
-                }
-                else {
-                    $p = @{ ComputerName = $row.ComputerName; ErrorAction = 'Stop'; ScriptBlock = $rb; ArgumentList = $delaySec, $msg }
-                    if ($Credential) { $p.Credential = $Credential }
-                    $code = Invoke-DUCommand $p
-                }
-                $row.RebootAction = if ($code -eq 0) { "Scheduled (+$($cfg.Reboot.DelayMinutes) min)" } else { "Failed ($code)" }
+                # über das Schutzskript: wartet, solange noch eine Installation läuft, und überwacht die Vorwarnzeit
+                $r = @(Start-DUGuardedPower -ComputerName $row.ComputerName -Mode Restart -WarnMinutes ([int]$cfg.Reboot.DelayMinutes) -Message ([string]$cfg.Reboot.Message) `
+                        -MaxWaitMinutes (Get-DUPowerWaitMinutes $cfg) -WorkDir $cfg.Execution.WorkDir -Source 'nach Updates' -Credential $Credential)[0]
+                $row.RebootAction = if (-not $r.Ok) { "Failed: $($r.Error)" }
+                                    elseif ($r.Data.Busy) { "Wartet auf Installation ($($r.Data.Busy)), dann +$($cfg.Reboot.DelayMinutes) min" }
+                                    else { "Scheduled (+$($cfg.Reboot.DelayMinutes) min)" }
             }
             catch { $row.RebootAction = "Failed: $($_.Exception.Message)" }
             Write-DULog "$($row.ComputerName) : Neustart $($row.RebootAction)"
@@ -1723,45 +1721,21 @@ function Enable-DUWinRMRemote {
 # geplanten Zeit Reboot.ps1: optional nur wenn ein Neustart aussteht, Vorwarnung per shutdown /c.
 $script:RebootSetBlock = {
     param([string]$AtIso, [int]$WarnMinutes, [string]$Message, [bool]$OnlyIfRequired, [string]$WorkDir,
-          [string]$Repeat = 'Once', [string[]]$Days = @(), [string]$Action = 'Restart')
+          [string]$Repeat = 'Once', [string[]]$Days = @(), [string]$Action = 'Restart', [string]$GuardScript, [int]$MaxWaitMinutes = 0)
     $ErrorActionPreference = 'Stop'
     if (-not $WorkDir) { $WorkDir = 'C:\ProgramData\DomainUpdate' }
+    if (-not $GuardScript) { throw 'Interner Fehler: Schutzskript fehlt.' }
     New-Item -ItemType Directory -Path $WorkDir -Force | Out-Null
     $at = [datetime]::ParseExact($AtIso, 'yyyy-MM-ddTHH:mm', [Globalization.CultureInfo]::InvariantCulture)
     if ($Repeat -eq 'Once' -and $at -lt (Get-Date).AddMinutes(1)) { throw "Zeitpunkt $($at.ToString('dd.MM.yyyy HH:mm')) liegt in der Vergangenheit." }
-    $script = @'
-param([string]$ConfigFile = 'reboot.json')
-$ErrorActionPreference = 'Continue'
-$dir = Split-Path -Parent $MyInvocation.MyCommand.Path
-$cfg = Get-Content (Join-Path $dir $ConfigFile) -Raw | ConvertFrom-Json
-$log = Join-Path $dir 'reboot.log'
-$pending = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or
-           (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
-if ($cfg.OnlyIfRequired -and -not $pending) {
-    Add-Content $log "$(Get-Date -Format s) Geplanter Neustart entfällt: kein Neustart ausstehend."
-    exit 0
-}
-# Läuft gerade eine Installation? Dann bis zu 60 Minuten warten
-for ($i = 0; $i -lt 30; $i++) {
-    $b = $false; $m = $null
-    if ([System.Threading.Mutex]::TryOpenExisting('Global\DomainUpdateWorker', [ref]$m)) { $b = $true; $m.Dispose() }
-    try { if ((New-Object -ComObject Microsoft.Update.Installer).IsBusy) { $b = $true } } catch { }
-    if (Get-Process -Name TiWorker, wusa, winget, choco -ErrorAction SilentlyContinue) { $b = $true }
-    if (Get-CimInstance Win32_Process -Filter "Name='msiexec.exe'" | Where-Object { $_.CommandLine -match '(?i)\s[/-](i|x|p|update|package)\b' }) { $b = $true }
-    if (-not $b) { break }
-    if ($i -eq 0) { Add-Content $log "$(Get-Date -Format s) Installation läuft noch, Neustart wird verschoben (max. 60 min)." }
-    Start-Sleep -Seconds 120
-}
-$msg = ([string]$cfg.Message) -f $cfg.WarnMinutes
-$mode = if ($cfg.Action -eq 'Shutdown') { '/s' } else { '/r' }
-& shutdown.exe $mode /t ([int]$cfg.WarnMinutes * 60) /c $msg /d p:2:17
-Add-Content $log "$(Get-Date -Format s) $(if ($mode -eq '/s') { 'Herunterfahren' } else { 'Neustart' }) ausgelöst (Vorwarnung $($cfg.WarnMinutes) min, Code $LASTEXITCODE)."
-'@
+    # Reboot.ps1 = Schutzskript (Private\PowerGuard.ps1): wartet auf laufende Installationen, fährt sonst NICHT herunter
+    $script = $GuardScript
     [IO.File]::WriteAllText((Join-Path $WorkDir 'Reboot.ps1'), $script, (New-Object Text.UTF8Encoding($true)))
     $recurring = $Repeat -ne 'Once'
     $cfgName = if ($recurring) { 'reboot-recurring.json' } else { 'reboot.json' }
     $taskName = if ($recurring) { 'DomainUpdate-RebootRecurring' } else { 'DomainUpdate-Reboot' }
-    @{ At = $at.ToString('s'); WarnMinutes = $WarnMinutes; Message = $Message; OnlyIfRequired = $OnlyIfRequired; Repeat = $Repeat; Days = @($Days); Action = $Action } |
+    @{ At = $at.ToString('s'); WarnMinutes = $WarnMinutes; Message = $Message; OnlyIfRequired = $OnlyIfRequired; Repeat = $Repeat; Days = @($Days); Action = $Action
+       MaxWaitMinutes = $MaxWaitMinutes; Source = $(if ($recurring) { 'Zeitplan' } else { 'geplant' }) } |
         ConvertTo-Json | Set-Content -Path (Join-Path $WorkDir $cfgName) -Encoding UTF8
     $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$WorkDir\Reboot.ps1`" -ConfigFile $cfgName"
     $trg = switch ($Repeat) {
@@ -1770,7 +1744,7 @@ Add-Content $log "$(Get-Date -Format s) $(if ($mode -eq '/s') { 'Herunterfahren'
         default  { New-ScheduledTaskTrigger -Once -At $at }
     }
     $pri = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 75)
+    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 24)
     $what = if ($Action -eq 'Shutdown') { 'Herunterfahren' } else { 'Neustart' }
     $when = switch ($Repeat) { 'Daily' { "täglich $($at.ToString('HH:mm'))" } 'Weekly' { "wöchentlich $((@($(if ($Days) { $Days } else { $at.DayOfWeek.ToString() })) -join ',')) $($at.ToString('HH:mm'))" } default { $at.ToString('dd.MM.yyyy HH:mm') } }
     $desc = 'DomainUpdate: geplanter {0} {1}, Vorwarnung {2} min, nur wenn nötig: {3}' -f $what, $when, $WarnMinutes, $(if ($OnlyIfRequired) { 'ja' } else { 'nein' })
@@ -1805,14 +1779,23 @@ $script:RebootGetBlock = {
     }
     $logFile = Join-Path $WorkDir 'reboot.log'
     if (Test-Path $logFile) { $o.LastLog = (Get-Content $logFile -Tail 1) }
+    # Neustart/Herunterfahren, das auf eine laufende Installation wartet (Schutzskript, ab 5.1.1)
+    foreach ($tn in 'DomainUpdate-PowerNow', 'DomainUpdate-Reboot', 'DomainUpdate-RebootRecurring') {
+        $pt = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+        if ($pt -and $pt.State -eq 'Running') {
+            $o.State = if ($o.LastLog -match 'WARTET') { 'wartet auf Installation' } else { 'Neustart läuft (Vorwarnzeit)' }
+            break
+        }
+    }
     [pscustomobject]$o
 }
 
 $script:RebootClearBlock = {
     param([bool]$IncludeRecurring = $true)
     $had = $false
-    foreach ($tn in @('DomainUpdate-Reboot') + $(if ($IncludeRecurring) { 'DomainUpdate-RebootRecurring' })) {
-        if (Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $tn -Confirm:$false; $had = $true }
+    foreach ($tn in @('DomainUpdate-Reboot', 'DomainUpdate-PowerNow') + $(if ($IncludeRecurring) { 'DomainUpdate-RebootRecurring' })) {
+        $t = Get-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue
+        if ($t) { if ($t.State -eq 'Running') { Stop-ScheduledTask -TaskName $tn -ErrorAction SilentlyContinue }; Unregister-ScheduledTask -TaskName $tn -Confirm:$false; $had = $true }
     }
     & shutdown.exe /a 2>$null | Out-Null
     $aborted = ($LASTEXITCODE -eq 0)
@@ -1871,7 +1854,7 @@ function Set-DURebootSchedule {
     if (-not $PSCmdlet.ShouldProcess(($ComputerName -join ', '), "$what planen für $($when.ToString('dd.MM.yyyy HH:mm')) ($Repeat)")) { return }
     Write-DULog "Plane $what ($Repeat) ab $($when.ToString('dd.MM.yyyy HH:mm')) auf $(@($ComputerName).Count) Computern (Vorwarnung $WarnMinutes min, nur wenn nötig: $([bool]$OnlyIfRequired))."
     $res = Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:RebootSetBlock -Credential $Credential `
-        -ArgumentList $when.ToString('yyyy-MM-ddTHH:mm'), $WarnMinutes, $Message, ([bool]$OnlyIfRequired), $cfg.Execution.WorkDir, $Repeat, @($DaysOfWeek), $Action
+        -ArgumentList $when.ToString('yyyy-MM-ddTHH:mm'), $WarnMinutes, $Message, ([bool]$OnlyIfRequired), $cfg.Execution.WorkDir, $Repeat, @($DaysOfWeek), $Action, $script:DUPowerGuardScript, (Get-DUPowerWaitMinutes $cfg)
     foreach ($r in $res) {
         $txt = if ($r.Ok) { "geplant: $($r.Data.At)$(if ($OnlyIfRequired) { ' (nur wenn nötig)' })" } else { "FEHLER: $($r.Error)" }
         Write-DULog "$($r.ComputerName) : Neustartplan | $txt" $(if ($r.Ok) { 'OK' } else { 'ERROR' })
@@ -1948,41 +1931,60 @@ $script:PowerNowBlock = {
 }
 
 function Invoke-DUPowerAction {
-    param([string[]]$ComputerName, [string]$Mode, [int]$WarnMinutes, [string]$Message, [switch]$Force, [pscredential]$Credential)
+    param([string[]]$ComputerName, [string]$Mode, [int]$WarnMinutes, [string]$Message, [switch]$Force, [int]$MaxWaitMinutes = -1, [pscredential]$Credential)
     $what = if ($Mode -eq 'Shutdown') { 'Herunterfahren' } else { 'Neustart' }
-    Write-DULog "$what auf $(@($ComputerName).Count) Computern (Vorwarnung $WarnMinutes min$(if ($Force) { ', ohne Installations-Prüfung' }))."
-    foreach ($r in Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:PowerNowBlock -ArgumentList $Mode, $WarnMinutes, $Message, ([bool]$Force) -Credential $Credential) {
+    if ($Force) {
+        # ausdrücklich ohne Prüfung (GUI: Minuten mit !)
+        Write-DULog "$what auf $(@($ComputerName).Count) Computern (Vorwarnung $WarnMinutes min, OHNE Installations-Prüfung)."
+        foreach ($r in Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:PowerNowBlock -ArgumentList $Mode, $WarnMinutes, $Message, $true -Credential $Credential) {
+            $lvl = 'OK'
+            $txt = if (-not $r.Ok) { $lvl = 'ERROR'; "FEHLER: $($r.Error)" }
+                   elseif ($r.Data.Done) { "$what ausgelöst$(if ($WarnMinutes -gt 0) { " in $WarnMinutes min" }) (ohne Prüfung)$(if ($r.Data.User) { " (angemeldet: $($r.Data.User))" })" }
+                   else { $lvl = 'ERROR'; "shutdown.exe Code $($r.Data.Code)" }
+            Write-DULog "$($r.ComputerName) : Neustartplan | $txt" $lvl
+            [pscustomobject]@{ ComputerName = $r.ComputerName; Ok = ($r.Ok -and $r.Data.Done); Message = $txt }
+        }
+        return
+    }
+    $cfg = try { Import-DUConfig } catch { $null }
+    if ($MaxWaitMinutes -lt 0) { $MaxWaitMinutes = Get-DUPowerWaitMinutes $cfg }
+    $wd = if ($cfg) { [string]$cfg.Execution.WorkDir } else { '' }
+    $limTxt = if ($MaxWaitMinutes -gt 0) { "bis zu $MaxWaitMinutes min" } else { 'bis sie abgeschlossen ist' }
+    Write-DULog "$what auf $(@($ComputerName).Count) Computern (Vorwarnung $WarnMinutes min; läuft eine Installation, wird $limTxt gewartet)."
+    foreach ($r in Start-DUGuardedPower -ComputerName $ComputerName -Mode $Mode -WarnMinutes $WarnMinutes -Message $Message -MaxWaitMinutes $MaxWaitMinutes `
+            -WorkDir $wd -Source 'Administrator' -Reason 'p:0:0' -Credential $Credential) {
         $lvl = 'OK'
         $txt = if (-not $r.Ok) { $lvl = 'ERROR'; "FEHLER: $($r.Error)" }
-               elseif ($r.Data.Busy) { $lvl = 'WARN'; "nicht ausgelöst - Installation läuft: $($r.Data.Busy) (mit -Force trotzdem)" }
-               elseif ($r.Data.Done) { "$what ausgelöst$(if ($WarnMinutes -gt 0) { " in $WarnMinutes min" })$(if ($r.Data.User) { " (angemeldet: $($r.Data.User))" })" }
-               else { $lvl = 'ERROR'; "shutdown.exe Code $($r.Data.Code)" }
+               elseif ($r.Data.Busy) { $lvl = 'WARN'; "WARTET auf Installation ($($r.Data.Busy)) - $what folgt danach mit $WarnMinutes min Vorwarnung$(if ($MaxWaitMinutes -gt 0) { " (max. $MaxWaitMinutes min)" }). Abbrechen: GUI Neustart / Herunterfahren > Geplante oder wartende Neustarts abbrechen (Clear-DURebootSchedule)" }
+               else { "$what ausgelöst$(if ($WarnMinutes -gt 0) { " in $WarnMinutes min (Vorwarnzeit wird überwacht)" })$(if ($r.Data.User) { " (angemeldet: $($r.Data.User))" })" }
         Write-DULog "$($r.ComputerName) : Neustartplan | $txt" $lvl
-        [pscustomobject]@{ ComputerName = $r.ComputerName; Ok = ($r.Ok -and $r.Data.Done); Message = $txt }
+        [pscustomobject]@{ ComputerName = $r.ComputerName; Ok = [bool]$r.Ok; Waiting = [bool]($r.Ok -and $r.Data.Busy); Message = $txt }
     }
 }
 
 function Restart-DUComputer {
     <#
     .SYNOPSIS  Startet Computer sofort bzw. nach Vorwarnung neu - unabhängig von Updates.
-               Läuft gerade eine Installation, wird der Rechner ausgelassen (außer -Force).
+               Läuft gerade eine Installation, wartet der Rechner bis zu -MaxWaitMinutes (Standard
+               Reboot.MaxBusyWaitMinutes = 60) und startet erst danach neu; -Force = ohne Prüfung.
     .EXAMPLE   Restart-DUComputer -ComputerName WSCLIENT -WarnMinutes 5
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
-    param([Parameter(Mandatory)][string[]]$ComputerName, [int]$WarnMinutes = 2, [string]$Message, [switch]$Force, [pscredential]$Credential)
+    param([Parameter(Mandatory)][string[]]$ComputerName, [int]$WarnMinutes = 2, [string]$Message, [switch]$Force, [int]$MaxWaitMinutes = -1, [pscredential]$Credential)
     if (-not $PSCmdlet.ShouldProcess(($ComputerName -join ', '), "Neustart in $WarnMinutes min")) { return }
-    Invoke-DUPowerAction -ComputerName $ComputerName -Mode Restart -WarnMinutes $WarnMinutes -Message $Message -Force:$Force -Credential $Credential
+    Invoke-DUPowerAction -ComputerName $ComputerName -Mode Restart -WarnMinutes $WarnMinutes -Message $Message -Force:$Force -MaxWaitMinutes $MaxWaitMinutes -Credential $Credential
 }
 
 function Stop-DUComputer {
     <#
     .SYNOPSIS  Fährt Computer sofort bzw. nach Vorwarnung herunter (Aufwecken danach mit Send-DUWakeOnLan).
+               Läuft gerade eine Installation, wird zuerst gewartet (wie Restart-DUComputer); -Force = ohne Prüfung.
     .EXAMPLE   Stop-DUComputer -ComputerName WSCLIENT -WarnMinutes 10
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
-    param([Parameter(Mandatory)][string[]]$ComputerName, [int]$WarnMinutes = 2, [string]$Message, [switch]$Force, [pscredential]$Credential)
+    param([Parameter(Mandatory)][string[]]$ComputerName, [int]$WarnMinutes = 2, [string]$Message, [switch]$Force, [int]$MaxWaitMinutes = -1, [pscredential]$Credential)
     if (-not $PSCmdlet.ShouldProcess(($ComputerName -join ', '), "Herunterfahren in $WarnMinutes min")) { return }
-    Invoke-DUPowerAction -ComputerName $ComputerName -Mode Shutdown -WarnMinutes $WarnMinutes -Message $Message -Force:$Force -Credential $Credential
+    Invoke-DUPowerAction -ComputerName $ComputerName -Mode Shutdown -WarnMinutes $WarnMinutes -Message $Message -Force:$Force -MaxWaitMinutes $MaxWaitMinutes -Credential $Credential
 }
 
 # =============================================================================
@@ -4014,6 +4016,7 @@ function Install-DURsatTools {
 . (Join-Path $PSScriptRoot 'Private\Monitoring.ps1')
 . (Join-Path $PSScriptRoot 'Private\Security.ps1')
 . (Join-Path $PSScriptRoot 'Private\ClientSetup.ps1')
+. (Join-Path $PSScriptRoot 'Private\PowerGuard.ps1')
 . (Join-Path $PSScriptRoot 'Private\Approvals.ps1')
 
 Export-ModuleMember -Function New-DURdpFile, Stop-DUWorkerRun, Import-DUConfig, Get-DUTargetComputer, Test-DUReachability, Invoke-DomainUpdate, Export-DUReport,

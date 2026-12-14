@@ -85,6 +85,7 @@
         Servers             = $false       # Server automatisch neu starten? Standard: nein (nur melden)
         At                  = ''           # leer = direkt nach dem Update; '22:00' = zur nächsten 22:00 Uhr; '13.12.2026 22:00' = fester Termin
         Message             = 'Ihr Computer wird zur Installation von Sicherheitsupdates in {0} Minuten neu gestartet. Bitte speichern Sie Ihre Arbeit.'
+        MaxBusyWaitMinutes  = 0            # vor JEDEM Neustart/Herunterfahren auf laufende Installationen warten: 0 = bis sie durch ist, sonst max. Minuten (danach entfällt er)
     }
 
     # -------------------------------------------------------------------------
