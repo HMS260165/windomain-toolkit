@@ -208,7 +208,7 @@ namespace DUGui34 {
           <Separator/>
           <MenuItem Name="BtnRbSet" Header="Neustart/Herunterfahren planen (Termin + Wiederholung unten)"/>
           <MenuItem Name="BtnRbGet" Header="Geplante Neustarts anzeigen"/>
-          <MenuItem Name="BtnRbClear" Header="Geplante Neustarts abbrechen"/>
+          <MenuItem Name="BtnRbClear" Header="Geplante oder wartende Neustarts abbrechen"/>
         </MenuItem>
         <MenuItem Name="GrpWol" Header="Aufwecken (Wake-on-LAN)">
           <MenuItem Name="MnuWol" Header="Angehakte aufwecken"/>
@@ -1494,7 +1494,7 @@ $ui.BtnRbGet.Add_Click({ try {
 $ui.BtnRbClear.Add_Click({ try {
     $sel = @(Get-SelectedClients)
     if (-not $sel) { [System.Windows.MessageBox]::Show('Bitte mindestens einen Computer anhaken.', 'WinDomain Toolkit') | Out-Null; return }
-    if ([System.Windows.MessageBox]::Show("Geplante Neustarts auf $($sel.Count) Computern abbrechen?`n(Auch ein bereits laufender Countdown wird gestoppt.)", 'WinDomain Toolkit', 'YesNo', 'Question') -ne 'Yes') { return }
+    if ([System.Windows.MessageBox]::Show("Geplante Neustarts auf $($sel.Count) Computern abbrechen?`n(Auch ein laufender Countdown und ein Neustart, der auf eine Installation wartet, werden gestoppt.)", 'WinDomain Toolkit', 'YesNo', 'Question') -ne 'Yes') { return }
     Start-Background -Command 'Clear-DURebootSchedule' -Params @{ ComputerName = @($sel.Target); Confirm = $false } `
         -Label "Breche geplante Neustarts auf $($sel.Count) Computern ab …"
 } catch { Add-Log "FEHLER: $($_.Exception.Message)" } })
@@ -1880,13 +1880,13 @@ function Start-PowerNow([string]$Mode, [string[]]$Targets) {
     if (-not $Targets) { return }
     $what = if ($Mode -eq 'Shutdown') { 'herunterfahren' } else { 'neu starten' }
     $srv = @($clients | Where-Object { $Targets -contains $_.Target -and ($_.Role -in 'Server', 'DC' -or $_.OS -like '*Server*') } | ForEach-Object Name)
-    $in = Show-Input "$($Targets.Count) Computer $what`:`n$((@($Targets | ForEach-Object { ($_ -split '\.')[0] }) | Select-Object -First 12) -join ', ')$(if ($srv) { "`n`nACHTUNG Server: $($srv -join ', ')" })`n`nVorwarnung in Minuten (0 = sofort).`nRechner mit laufender Installation werden ausgelassen - mit ! dahinter (z. B. 5!) trotzdem." "Jetzt $what" '5'
+    $in = Show-Input "$($Targets.Count) Computer $what`:`n$((@($Targets | ForEach-Object { ($_ -split '\.')[0] }) | Select-Object -First 12) -join ', ')$(if ($srv) { "`n`nACHTUNG Server: $($srv -join ', ')" })`n`nVorwarnung in Minuten (0 = sofort).`nLäuft auf einem Rechner noch eine Installation, wartet er, bis sie durch ist, und startet dann`nmit Vorwarnung (Spalte Neustart zeigt 'WARTET', abbrechen: Neustart / Herunterfahren > Geplante oder wartende Neustarts abbrechen). Mit ! dahinter (z. B. 5!) sofort ohne Prüfung." "Jetzt $what" '5'
     if (-not $in) { return }
     $force = $in.Trim().EndsWith('!')
     $n = 0; if (-not [int]::TryParse(($in.Trim().TrimEnd('!')), [ref]$n) -or $n -lt 0) { throw "Ungültige Minutenangabe '$in'." }
     $q = "Bitte alle Einstellungen prüfen:`n`nAktion: $(if ($Mode -eq 'Shutdown') { 'HERUNTERFAHREN' } else { 'NEU STARTEN' })`nComputer ($($Targets.Count)): $((@($Targets | ForEach-Object { ($_ -split '\.')[0] }) | Select-Object -First 15) -join ', ')$(if ($Targets.Count -gt 15) { ' …' })" +
          "`nServer dabei: $(if ($srv) { 'JA - ' + ($srv -join ', ') } else { 'nein' })`nVorwarnung: $(if ($n -eq 0) { 'keine, SOFORT' } else { "$n Min." })" +
-         "`nLaufende Installation: $(if ($force) { 'TROTZDEM ausführen (!)' } else { 'Rechner auslassen' })`n`nJetzt ausführen?"
+         "`nLaufende Installation: $(if ($force) { 'TROTZDEM ausführen (!)' } else { 'erst Ende abwarten' })`n`nJetzt ausführen?"
     if ([System.Windows.MessageBox]::Show($q, "Jetzt $what", 'YesNo', 'Warning', 'No') -ne 'Yes') { Add-Log "Abgebrochen: Computer $what"; return }
     $cmd = if ($Mode -eq 'Shutdown') { 'Stop-DUComputer' } else { 'Restart-DUComputer' }
     $p = @{ ComputerName = $Targets; WarnMinutes = $n; Confirm = $false }
