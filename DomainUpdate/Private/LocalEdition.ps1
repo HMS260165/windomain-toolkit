@@ -630,6 +630,40 @@ function Get-DUWindowsUpdateHealth {
     if (-not $Data) { $Data = & $script:DUWuHealthBlock }
     Get-DUWuHealthFindings -Data $Data
 }
+function Get-DUProgressPercent([byte[]]$Bytes) {
+    # letzter Prozentwert aus der Ausgabe von DISM (ANSI) oder SFC (UTF-16) (testbar)
+    if (-not $Bytes -or -not $Bytes.Length) { return $null }
+    $t = ([System.Text.Encoding]::Default.GetString($Bytes)) -replace "`0", ''
+    $m = [regex]::Matches($t, '(\d{1,3}(?:[.,]\d)?)\s?%')
+    if (-not $m.Count) { return $null }
+    $v = 0.0; if ([double]::TryParse(($m[$m.Count - 1].Groups[1].Value -replace ',', '.'), [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$v) -and $v -le 100) { $v } else { $null }
+}
+function Invoke-DUNativeWithProgress {
+    # Langes Programm (DISM, SFC) ohne Fenster starten und alle 30 s Fortschritt + Laufzeit ins Protokoll schreiben,
+    # damit Oberfläche und Log zeigen, dass etwas passiert. Rückgabe: Exitcode.
+    param([string]$Exe, [string[]]$Arguments, [string]$Label, [int]$ExpectMinutes = 30)
+    $tmp = Join-Path $env:TEMP ("DU-{0}-{1}.txt" -f $Label, [guid]::NewGuid().ToString('N').Substring(0, 8))
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = Join-Path $env:SystemRoot 'System32\cmd.exe'
+    $psi.Arguments = '/c ""{0}" {1} > "{2}" 2>&1"' -f $Exe, ($Arguments -join ' '), $tmp
+    $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $t0 = Get-Date; $last = $null; $lastLog = Get-Date
+    Write-DULog "${Label} gestartet - dauert meist 5-$ExpectMinutes Minuten und steht zwischendurch lange bei einem Wert. Bitte nicht abbrechen, der Fortschritt wird alle 30 Sekunden gemeldet."
+    while (-not $p.WaitForExit(30000)) {
+        $pc = $null; try { $pc = Get-DUProgressPercent ([System.IO.File]::ReadAllBytes($tmp)) } catch { }
+        $min = [math]::Floor(((Get-Date) - $t0).TotalMinutes)
+        if ($pc -ne $last -or ((Get-Date) - $lastLog).TotalMinutes -ge 2) {
+            Write-DULog ("{0}: {1} - läuft seit {2} min{3}" -f $Label, $(if ($null -ne $pc) { "$pc %" } else { 'arbeitet' }), $min, $(if ($min -ge $ExpectMinutes) { ' (dauert länger als üblich, ist aber normal bei beschädigtem Speicher)' }))
+            $last = $pc; $lastLog = Get-Date
+        }
+    }
+    $code = $p.ExitCode
+    try { $tail = @(([System.Text.Encoding]::Default.GetString([System.IO.File]::ReadAllBytes($tmp)) -replace "`0", '') -split "`r?`n|`r" | Where-Object { $_.Trim() -and $_ -notmatch '^\s*\[?=*\s*\d' } | Select-Object -Last 3); if ($tail) { Write-DULog "${Label}: $($tail -join ' | ')" } } catch { }
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    Write-DULog ("{0} beendet nach {1:0} min, Code {2}" -f $Label, ((Get-Date) - $t0).TotalMinutes, $code) $(if ($code -eq 0) { 'OK' } else { 'WARN' })
+    $code
+}
 function Repair-DUWindowsUpdate {
     <#
     .SYNOPSIS  Repariert Windows Update auf diesem Computer. Schritte: Services, ClearCache, Dism, Sfc, WingetReset, WsusPolicy.
@@ -666,8 +700,8 @@ function Repair-DUWindowsUpdate {
                     $done.Add('Update-Dienste geprüft und gestartet')
                 }
                 'ClearCache' { $done.Add("Update-Cache: $(& $script:ResetCacheBlock ([bool]$Force))") }
-                'Dism' { $c = & $run 'dism.exe' @('/Online', '/Cleanup-Image', '/RestoreHealth', '/NoRestart'); if ($c -eq 0) { $done.Add('DISM RestoreHealth: erfolgreich') } else { $errs.Add("DISM RestoreHealth: Code $c (Protokoll %windir%\Logs\DISM\dism.log)") } }
-                'Sfc' { $c = & $run 'sfc.exe' @('/scannow'); if ($c -eq 0) { $done.Add('SFC: keine Integritätsverletzungen oder repariert') } else { $errs.Add("SFC: Code $c (Details %windir%\Logs\CBS\CBS.log; ggf. nach Neustart wiederholen)") } }
+                'Dism' { $c = Invoke-DUNativeWithProgress -Exe (Join-Path $env:SystemRoot 'System32\dism.exe') -Arguments @('/Online', '/Cleanup-Image', '/RestoreHealth', '/NoRestart') -Label 'DISM' -ExpectMinutes 45; if ($c -eq 0) { $done.Add('DISM RestoreHealth: erfolgreich') } else { $errs.Add("DISM RestoreHealth: Code $c (Protokoll %windir%\Logs\DISM\dism.log)") } }
+                'Sfc' { $c = Invoke-DUNativeWithProgress -Exe (Join-Path $env:SystemRoot 'System32\sfc.exe') -Arguments @('/scannow') -Label 'SFC' -ExpectMinutes 20; if ($c -eq 0) { $done.Add('SFC: keine Integritätsverletzungen oder repariert') } else { $errs.Add("SFC: Code $c (Details %windir%\Logs\CBS\CBS.log; ggf. nach Neustart wiederholen)") } }
                 'WingetReset' { $r = @(Repair-DUClient -ComputerName $env:COMPUTERNAME -Fix WingetReset -NoRecheck -Confirm:$false)[0]
                     if ($r -and @($r.Errors).Count) { $errs.Add("winget: $(@($r.Errors) -join '; ')") } else { $done.Add('winget-Quellen zurückgesetzt') } }
                 'WsusPolicy' {

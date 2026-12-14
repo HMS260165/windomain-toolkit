@@ -1899,13 +1899,36 @@ $ui.Tabs.Add_SelectionChanged({ param($sender, $e) if ($e.OriginalSource -eq $ui
 # v3.4: Nebenläufige Hilfsaufträge (Detailfenster, Suche ...), ohne den Hauptlauf zu blockieren
 # =============================================================================
 $script:detached = New-Object System.Collections.ArrayList
+function Update-DetachedBusy {
+    # Hintergrundaufträge (Reparatur, Deinstallation …): drehendes Symbol, Laufbalken und Laufzeit, ohne Knöpfe zu sperren
+    if ($state.PS) { return }
+    $jobs = @($script:detached)
+    try {
+        $rt = $ui.RunSpinner.RenderTransform
+        if ($jobs.Count) {
+            $j = $jobs[0]; $el = (Get-Date) - $j.Start
+            $ui.TxtStatus.Text = '{0}  -  läuft {1:00}:{2:00}{3}' -f $j.Label, [math]::Floor($el.TotalMinutes), $el.Seconds, $(if ($jobs.Count -gt 1) { " (+$($jobs.Count - 1) weitere)" })
+            if (-not $ui.Progress.IsIndeterminate) { $ui.Progress.IsIndeterminate = $true }
+            if ($ui.RunSpinner.Visibility -ne 'Visible') {
+                $ui.RunSpinner.Visibility = 'Visible'
+                $an = New-Object System.Windows.Media.Animation.DoubleAnimation(0, 360, (New-Object System.Windows.Duration([TimeSpan]::FromSeconds(1.2))))
+                $an.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever
+                $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $an)
+            }
+        } elseif ($ui.RunSpinner.Visibility -eq 'Visible') {
+            $rt.BeginAnimation([System.Windows.Media.RotateTransform]::AngleProperty, $null); $ui.RunSpinner.Visibility = 'Collapsed'
+            $ui.Progress.IsIndeterminate = $false; $ui.Progress.Maximum = 1; $ui.Progress.Value = 1; $ui.TxtStatus.Text = 'Fertig.'
+        }
+    } catch { }
+}
 function Start-Detached {
     param([string]$Command, [hashtable]$Params, [scriptblock]$OnDone, [string]$Label)
     $rs = [runspacefactory]::CreateRunspace(); $rs.Open()
     $ps = [powershell]::Create(); $ps.Runspace = $rs
     [void]$ps.AddScript({ param($ModulePath, $Cmd, $P) Import-Module $ModulePath -Force; & $Cmd @P }).AddArgument($modulePath).AddArgument($Command).AddArgument($Params)
     if ($Label) { Add-Log "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [GUI  ] $Label" }
-    [void]$script:detached.Add(@{ PS = $ps; Handle = $ps.BeginInvoke(); OnDone = $OnDone; Index = 0 })
+    [void]$script:detached.Add(@{ PS = $ps; Handle = $ps.BeginInvoke(); OnDone = $OnDone; Index = 0; Label = $(if ($Label) { $Label.TrimEnd(' ', '…') } else { $Command }); Start = Get-Date })
+    Update-DetachedBusy
 }
 $dtimer = New-Object System.Windows.Threading.DispatcherTimer
 $dtimer.Interval = [TimeSpan]::FromMilliseconds(700)
@@ -1923,6 +1946,7 @@ $dtimer.Add_Tick({
             if ($j.OnDone) { Add-DeferredDone $j.OnDone $out $j.Error }
         } catch { $script:detached.Remove($j); Add-Log "GUI-FEHLER: $($_.Exception.Message)" }
     }
+    Update-DetachedBusy
 })
 $dtimer.Start()
 foreach ($m in @($script:migSteps)) { if ($m) { Add-Log "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') [MIGR ] $m" } }
