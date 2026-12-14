@@ -577,6 +577,15 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Korrektur v5.1.2: Oberfläche friert beim Scan nicht mehr ein
+
+Beim Scan mehrerer Computer konnte die Oberfläche stehen bleiben: Alle Zeilen zeigten „Läuft … / gestartet …“, aber es kamen keine Meldungen und keine Laufzeit. Der Lauf teilte sich den Prozess und die Zeitgeber mit der Oberfläche; ein Ergebnisfenster (z. B. Clientprüfung oder „Worker verteilen“) aus einem Zeitgeber-Ereignis hielt die Laufanzeige an.
+
+- **Eigener Hintergrundprozess:** Scan, Installation, Worker verteilen und die anderen Läufe starten jetzt als eigener, unsichtbarer `powershell.exe`-Prozess. Die Oberfläche liest nur dessen Protokoll und bleibt bedienbar: Menüs, Detailfenster, Prüfungen und Berichte gehen auch während eines Scans.
+- **Sichtbar, dass es läuft:** drehendes Symbol in der Statusleiste, Laufzeit („läuft 02:15“), „letzte Meldung vor …“ und der Fortschrittsbalken (fertige Rechner / alle).
+- **Abbrechen** beendet den Hintergrundprozess sofort (auf Wunsch auch den Worker auf den Zielrechnern).
+- Ergebnisfenster öffnen sich erst nach dem Zeitgeber-Ereignis; das Protokollfenster behält die letzten 4.000–5.000 Zeilen.
+
 ## Neu in v5.1.1: Kein Neustart während einer Installation
 
 Vorher konnte ein Neustart oder ein Herunterfahren eine laufende Installation unterbrechen: Der sofortige Befehl ließ beschäftigte Rechner nur aus, der geplante Neustart startete nach 60 Minuten Wartezeit trotzdem, und der Neustart direkt nach den Updates (auch beim zeitgesteuerten Wochenlauf und nach Wake-on-LAN) prüfte gar nicht.
