@@ -3171,6 +3171,21 @@ function Get-DUCachePath {
     if ($Config.Cache.Share) { return $Config.Cache.Share }
     throw 'Cache.Path bzw. Cache.Share ist in der Konfiguration nicht gesetzt.'
 }
+function Get-DUAccountName {
+    <# Sprachunabhängig: lokalisierten Kontonamen zu einer SID liefern (de-DE: S-1-5-32-544 = VORDEFINIERT\Administratoren) #>
+    param([Parameter(Mandatory)][string]$Sid)
+    try { (New-Object Security.Principal.SecurityIdentifier($Sid)).Translate([Security.Principal.NTAccount]).Value } catch { $Sid }
+}
+function Write-DULanguageInfo {
+    # Systemsprache einmal je Sitzung ins Log, mit den daraus folgenden Kontonamen (Rechte werden immer per SID gesetzt)
+    if ($script:DULangLogged) { return }
+    $script:DULangLogged = $true
+    $ui = try { [Globalization.CultureInfo]::InstalledUICulture.Name } catch { '?' }
+    $loc = try { (Get-WinSystemLocale -ErrorAction Stop).Name } catch { '?' }
+    Write-DULog ("Systemsprache {0} (Gebietsschema {1}): Konten werden per SID gesetzt, hier heißen sie {2}, {3}, {4}, {5}." -f $ui, $loc,
+        (Get-DUAccountName 'S-1-5-32-544'), (Get-DUAccountName 'S-1-5-18'), (Get-DUAccountName 'S-1-5-11'), (Get-DUAccountName 'S-1-1-0'))
+}
+
 function Initialize-DUCache {
     <#
     .SYNOPSIS  Legt auf dem Update-Server den Cache-Ordner und die Freigabe an (Lesen: Domänencomputer, Vollzugriff: Administratoren).
@@ -3180,21 +3195,32 @@ function Initialize-DUCache {
     param([string]$Path = 'C:\DomainUpdate\Cache\Content', [string]$ShareName = 'DomainUpdateCache$', [string]$ConfigPath)
     if (-not $PSCmdlet.ShouldProcess($Path, "Ordner + Freigabe $ShareName anlegen")) { return }
     New-Item -ItemType Directory -Path (Join-Path $Path 'WU'), (Join-Path $Path 'Winget') -Force | Out-Null
+    if (-not $ShareName) { $ShareName = 'DomainUpdateCache$' }
+    Write-DULanguageInfo
     $dom = (Get-CimInstance Win32_ComputerSystem).Domain
-    $nb = try { (Get-ADDomain -ErrorAction Stop).NetBIOSName } catch { ($dom -split '\.')[0].ToUpper() }
-    # NTFS: Domänencomputer (Clients als SYSTEM) und Domänen-Admins lesen, Administratoren/SYSTEM voll
+    # Konten per SID (sprachunabhängig: auf deutschem Windows heißen sie VORDEFINIERT\Administratoren, Domänencomputer, Jeder ...)
+    $sid = { param($s) New-Object Security.Principal.SecurityIdentifier($s) }
+    $domSid = $null
+    try { $domSid = (Get-ADDomain -ErrorAction Stop).DomainSID.Value } catch {
+        try { $domSid = (New-Object Security.Principal.NTAccount("$env:USERDOMAIN\$env:COMPUTERNAME`$")).Translate([Security.Principal.SecurityIdentifier]).AccountDomainSid.Value } catch { } }
+    # NTFS: Domänencomputer (Clients als SYSTEM) und angemeldete Benutzer lesen, Administratoren/SYSTEM voll
     $acl = Get-Acl $Path
     $acl.SetAccessRuleProtection($true, $false)
-    foreach ($r in @(
-        (New-Object Security.AccessControl.FileSystemAccessRule('BUILTIN\Administrators', 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')),
-        (New-Object Security.AccessControl.FileSystemAccessRule('NT AUTHORITY\SYSTEM', 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')),
-        (New-Object Security.AccessControl.FileSystemAccessRule("$nb\Domain Computers", 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')),
-        (New-Object Security.AccessControl.FileSystemAccessRule('NT AUTHORITY\Authenticated Users', 'ReadAndExecute', 'ContainerInherit,ObjectInherit', 'None', 'Allow')))) {
-        try { $acl.AddAccessRule($r) } catch { Write-DULog "Berechtigung $($r.IdentityReference): $($_.Exception.Message)" 'WARN' }
+    $rules = @(
+        @{ Id = (& $sid 'S-1-5-32-544'); R = 'FullControl'; N = 'Administratoren' },
+        @{ Id = (& $sid 'S-1-5-18');     R = 'FullControl'; N = 'SYSTEM' },
+        @{ Id = (& $sid 'S-1-5-11');     R = 'ReadAndExecute'; N = 'Authentifizierte Benutzer' })
+    if ($domSid) { $rules += @{ Id = (& $sid "$domSid-515"); R = 'ReadAndExecute'; N = 'Domänencomputer' } }
+    else { Write-DULog 'Domänen-SID nicht ermittelt: Domänencomputer erhalten Lesezugriff über "Authentifizierte Benutzer".' 'WARN' }
+    foreach ($r in $rules) {
+        try { $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($r.Id, $r.R, 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }
+        catch { Write-DULog "Berechtigung $($r.N): $($_.Exception.Message)" 'WARN' }
     }
     Set-Acl -Path $Path -AclObject $acl
     if (-not (Get-SmbShare -Name $ShareName -ErrorAction SilentlyContinue)) {
-        New-SmbShare -Name $ShareName -Path $Path -ReadAccess 'Everyone' -FullAccess 'BUILTIN\Administrators' -CachingMode None | Out-Null
+        $everyone = Get-DUAccountName 'S-1-1-0'
+        $admins   = Get-DUAccountName 'S-1-5-32-544'
+        New-SmbShare -Name $ShareName -Path $Path -ReadAccess $everyone -FullAccess $admins -CachingMode None -ErrorAction Stop | Out-Null
     }
     $unc = "\\$($env:COMPUTERNAME).$dom\$ShareName"
     Write-DULog "Server-Cache eingerichtet: $Path, Freigabe $unc (Clients lesen, nur Admins schreiben)." 'OK'
@@ -3212,9 +3238,10 @@ function Sync-DUCache {
     $root = Get-DUCachePath $cfg
     if (-not (Test-Path -LiteralPath $root) -or ($cfg.Cache.Share -and -not (Test-Path -LiteralPath $cfg.Cache.Share))) {
         # Beim ersten Mal Ordner + Freigabe automatisch anlegen
-        $shareName = if ($cfg.Cache.Share) { Split-Path $cfg.Cache.Share -Leaf } else { 'DomainUpdateCache$' }
+        # Split-Path -Leaf liefert bei \\SERVER\Freigabe einen Leerstring (Freigabe gilt als Stamm) -> selbst zerlegen
+        $shareName = if ($cfg.Cache.Share) { @(([string]$cfg.Cache.Share).TrimEnd('\') -split '\\' | Where-Object { $_ })[-1] } else { 'DomainUpdateCache$' }
         try { Initialize-DUCache -Path $root -ShareName $shareName -Confirm:$false | Out-Null }
-        catch { Write-DULog "Server-Cache konnte nicht eingerichtet werden: $($_.Exception.Message)" 'WARN'; return }
+        catch { Write-DULog "Server-Cache konnte nicht eingerichtet werden: $($_.Exception.Message) - Clients laden dann selbst aus dem Internet." 'WARN'; return }
     }
     New-Item -ItemType Directory -Path (Join-Path $root 'WU'), (Join-Path $root 'Winget') -Force | Out-Null
     $need = @($Details | Where-Object { $_ -and $_.Action -in 'Available', 'Missing', 'Pending', 'Install', 'Upgrade' })

@@ -15,8 +15,8 @@ param(
     [switch]$Scheduled
 )
 
-# DU-WORKER-VERSION: 3.5.0
-$WorkerVersion = '3.5.0'
+# DU-WORKER-VERSION: 3.5.1
+$WorkerVersion = '3.5.1'
 
 $ErrorActionPreference = 'Stop'
 $suffix     = if ($Scheduled) { '-scheduled' } else { '' }
@@ -331,6 +331,7 @@ $script:WingetCodes = @{
     0x8A15000A = @('Reset',      'Index der winget-Quelle ist beschädigt')
     0x8A15000B = @('Reset',      'Konfiguration der winget-Quellen ist beschädigt')
     0x8A15003F = @('Reset',      'Daten der winget-Quelle beschädigt')
+    0x8A15005C = @('Tar',        'Archiv ließ sich nicht entpacken (Windows-Shell-Entpacker scheitert als SYSTEM)')
     0x8A150010 = @('Scope',      'kein passender Installer für dieses System/diesen Bereich')
     0x8A150059 = @('Scope',      'Argument wird vom Paket nicht unterstützt')
     0x8A150112 = @('Scope',      'ungültiger Parameter für den Installer')
@@ -442,17 +443,59 @@ function Reset-WWingetSource {
     & $script:Winget source update --disable-interactivity *> $null
 }
 
+function Set-WWingetTarExtraction {
+    # Bekanntes winget-Problem: ZIP-Pakete (z. B. TeamViewer Host) lassen sich als SYSTEM mit dem Windows-Shell-Entpacker
+    # nicht entpacken ("Failed to extract the contents of the archive", 0x8A15005C). Abhilfe laut winget-Doku:
+    # installBehavior.archiveExtractionMethod = "tar" (tar.exe ist in Windows enthalten). Gilt nur für das SYSTEM-Profil.
+    if ($script:WingetTarDone) { return }
+    $script:WingetTarDone = $true
+    if (-not (Test-Path "$env:windir\System32\tar.exe")) { Write-WLog 'winget: tar.exe fehlt, Entpack-Methode bleibt Standard.' 'WARN'; return }
+    $files = @()
+    try {
+        $exp = (& $script:Winget settings export 2>$null | Out-String)
+        if ($exp -match '\{') { $j = $exp.Substring($exp.IndexOf('{')) | ConvertFrom-Json; if ($j.userSettingsFile) { $files += [string]$j.userSettingsFile } }
+    } catch { }
+    if (-not $files) {
+        $files = @("$env:LOCALAPPDATA\Microsoft\WinGet\Settings\defaultState\settings.json",
+                   "$env:LOCALAPPDATA\Microsoft\WinGet\Settings\settings.json",
+                   "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\settings.json")
+    }
+    foreach ($f in $files) {
+        try {
+            $obj = $null
+            if (Test-Path -LiteralPath $f) {
+                $txt = (Get-Content -LiteralPath $f -Raw -Encoding UTF8) -replace '(?m)^\s*//.*$', ''
+                try { $obj = $txt | ConvertFrom-Json } catch { Copy-Item -LiteralPath $f -Destination "$f.bak" -Force; $obj = $null }
+            }
+            if (-not $obj) { $obj = [pscustomobject]@{ '$schema' = 'https://aka.ms/winget-settings.schema.json' } }
+            if (-not $obj.PSObject.Properties['installBehavior']) { $obj | Add-Member -NotePropertyName installBehavior -NotePropertyValue ([pscustomobject]@{}) }
+            if ([string]$obj.installBehavior.archiveExtractionMethod -eq 'tar') { continue }
+            $obj.installBehavior | Add-Member -NotePropertyName archiveExtractionMethod -NotePropertyValue 'tar' -Force
+            New-Item -ItemType Directory -Path (Split-Path $f) -Force | Out-Null
+            [IO.File]::WriteAllText($f, ($obj | ConvertTo-Json -Depth 10), (New-Object Text.UTF8Encoding($false)))
+            Write-WLog "winget: Entpacken per tar.exe eingestellt ($f)."
+        }
+        catch { Write-WLog "winget: Einstellung $f nicht geschrieben: $($_.Exception.Message)" 'WARN' }
+    }
+}
+
 function Invoke-WWingetAction {
     # Installation/Upgrade mit Wiederholung bei vorübergehenden Fehlern und klarer Fehlermeldung
     param([string[]]$WgArgs, [string]$Id, $Cfg)
     $max = if ($null -ne $Cfg.Retries) { [int]$Cfg.Retries } else { 2 }
     $tmo = if ($Cfg.TimeoutMinutes) { [int]$Cfg.TimeoutMinutes } else { 30 }
-    $didReset = $false
+    $didReset = $false; $didTar = $false
     $try = 0
     while ($true) {
         $try++
         $r = Invoke-WWinget -Arguments $WgArgs -TimeoutMinutes $tmo
         $info = Get-WingetCodeInfo $r.Code
+        if ($info.Class -eq 'Tar' -and -not $didTar) {
+            # einmalig auf tar.exe umstellen (falls die vorbeugende Einstellung nicht gegriffen hat) und sofort erneut
+            $didTar = $true; $script:WingetTarDone = $false; Set-WWingetTarExtraction
+            Write-WLog "winget: $Id Archiv nicht entpackbar, neuer Versuch mit tar.exe." 'WARN'
+            continue
+        }
         if ($info.Class -notin 'Retry', 'Reset' -or $try -gt $max) { break }
         if ($info.Class -eq 'Reset' -and -not $didReset) { Reset-WWingetSource; $didReset = $true }
         $wait = if ($r.Code -eq 1618 -or $info.Hex -eq '0x8A150102') { 60 * $try } else { 20 * $try }
@@ -527,6 +570,7 @@ function Invoke-WingetPhase {
         $common = @('--accept-source-agreements', '--disable-interactivity')
 
         Write-WLog "winget: $winget ($($script:WingetVersion))"
+        if (-not $ScanOnly) { Set-WWingetTarExtraction }
         & $winget source update @('--disable-interactivity') *> $null
         if ($LASTEXITCODE -ne 0) {
             Write-WLog ("winget: Quellen-Update meldet {0}" -f (Get-WingetCodeInfo $LASTEXITCODE).Hex) 'WARN'
