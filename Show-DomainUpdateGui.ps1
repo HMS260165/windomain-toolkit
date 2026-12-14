@@ -5191,6 +5191,8 @@ function Set-LokalMode {
         if ($lastSep) { $lastSep.Visibility = 'Collapsed' }
     }
 }
+# Fenstersymbol (Taskleiste, Alt+Tab) passend zur Ausgabe
+try { $icoFile = Join-Path $scriptDir $(if ($script:IsLokal) { 'Icons\Lokal-Update-Tool.ico' } else { 'Icons\WinDomain-Toolkit.ico' }); if (Test-Path -LiteralPath $icoFile) { $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create((New-Object System.Uri($icoFile))) } } catch { }
 if ($script:IsLokal) { try { Set-LokalMode } catch { Add-Log "Hinweis: Lokal-Modus: $(Get-ErrText $_)" } }
 
 $window.Add_Closing({

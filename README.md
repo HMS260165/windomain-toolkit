@@ -4,7 +4,7 @@
 
 Grundsätze: Jede Änderung zeigt vorher eine Vorschau, fragt nach (Standard: Nein) und legt eine Sicherung an. Alles ist optional. Für jede Aufgabe gibt es eine CMD-Startdatei (Doppelklick, fragt nach Administratorrechten).
 
-- **Download:** unter [Releases](https://github.com/HMS260165/windomain-toolkit/releases) das ZIP laden oder das Repository klonen, entpacken (z. B. nach `C:\DomainUpdate`), `Start-GUI.cmd` doppelklicken.
+- **Download:** unter [Releases](https://github.com/HMS260165/windomain-toolkit/releases) das ZIP laden oder das Repository klonen, entpacken (z. B. nach `C:\DomainUpdate`), `Start-GUI.cmd` doppelklicken. Einmal `Verknuepfungen-Anlegen.cmd` ausführen: dann gibt es das Toolkit mit Symbol auf dem Desktop und alle Aufgaben im Startmenü bzw. in der Windows-Suche.
 - **Konfiguration:** beim ersten Start wird aus `DomainUpdate\Config\DomainUpdate.config.default.psd1` die eigene `DomainUpdate.config.psd1` erzeugt. Alle Namen, Domänen und IP-Adressen in dieser Anleitung (z. B. `contoso.local`, `SERVER01`, `PC01`, `192.168.1.x`) sind Beispiele.
 - **Technischer Name:** Modul, Ordner, Funktionen (`*-DU*`), geplante Aufgaben und GPOs heißen aus Kompatibilitätsgründen weiterhin `DomainUpdate`. Bestehende Installationen laufen nach einem Update unverändert weiter.
 - **Getestet** für Windows 11 und Windows Server 2025 mit Windows PowerShell 5.1. Benutzung auf eigene Verantwortung – bitte zuerst in einer Testumgebung ausprobieren.
@@ -26,6 +26,7 @@ DomainUpdate\
 ├─ Start-GUI.cmd                     Doppelklick: GUI (Push auf Domänen-Clients) – der normale Einstieg
 ├─ Start-GUI-Lokal.cmd               Doppelklick: GUI nur für diesen Computer
 ├─ README.md
+├─ Verknuepfungen-Anlegen.cmd       Verknüpfungen mit Symbol im Startmenü (alle Startdateien, auch für die Windows-Suche) und auf dem Desktop
 ├─ Updates\
 │  ├─ Scan-Lokal.cmd / Update-Lokal.cmd  diesen Computer prüfen / aktualisieren (ohne GUI, fragt nach Neustart, Standard: aus)
 │  ├─ Installation-Pruefen.cmd       Prüfen, ob auf Rechnern gerade installiert wird

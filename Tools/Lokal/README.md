@@ -4,7 +4,7 @@
 
 Grundsätze: Jede Änderung zeigt vorher eine Vorschau, fragt nach (Standard: Nein) und legt eine Sicherung an. Das Tool startet **nie** von selbst neu, außer Sie stellen es ausdrücklich ein. Für jede Aufgabe gibt es eine CMD-Startdatei (Doppelklick, fragt nach Administratorrechten).
 
-- **Download:** unter [Releases](https://github.com/HMS260165/lokal-update-tool/releases) das ZIP laden, entpacken (z. B. nach `C:\LokalUpdate`), `Lokal-Update-Tool.cmd` doppelklicken.
+- **Download:** unter [Releases](https://github.com/HMS260165/lokal-update-tool/releases) das ZIP laden, entpacken (z. B. nach `C:\LokalUpdate`), `Lokal-Update-Tool.cmd` doppelklicken. Einmal `Verknuepfungen-Anlegen.cmd` ausführen: dann gibt es das Tool mit Symbol auf dem Desktop und alle Aufgaben im Startmenü bzw. in der Windows-Suche.
 - **Konfiguration:** beim ersten Start wird aus `DomainUpdate\Config\DomainUpdate.config.default.psd1` die eigene `DomainUpdate.config.psd1` erzeugt. Sie wird bei Updates nie überschrieben.
 - **Daten:** Berichte unter `C:\LokalUpdate\Reports`, Arbeitsordner `C:\ProgramData\LokalUpdate`, geplante Aufgaben unter `\LokalUpdate\`. Ein parallel installiertes WinDomain Toolkit wird nicht berührt.
 - **Getestet** für Windows 11 mit Windows PowerShell 5.1. Benutzung auf eigene Verantwortung.
@@ -40,6 +40,7 @@ Lizenz: [MIT](LICENSE). Fehler und Wünsche gern als [Issue](https://github.com/
 LokalUpdate\
 ├─ Lokal-Update-Tool.cmd             Doppelklick: Oberfläche (der normale Einstieg)
 ├─ README.md, LICENSE
+├─ Verknuepfungen-Anlegen.cmd       Verknüpfungen mit Symbol im Startmenü (alle Startdateien, auch für die Windows-Suche) und auf dem Desktop
 ├─ Updates\
 │  ├─ Updates-Pruefen.cmd            nur prüfen, was fehlt (optional mit Treibern)
 │  ├─ Updates-Installieren.cmd       installieren (fragt nach Treibern, winget und Neustart, Standard: aus)
