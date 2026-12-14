@@ -1,6 +1,6 @@
 ﻿@{
     RootModule        = 'DomainUpdate.psm1'
-    ModuleVersion     = '5.1.3'
+    ModuleVersion     = '5.2.0'
     GUID              = '3f6c2a9e-8d41-4b7a-9c1e-5a2d7e0b4f13'
     Author            = 'Sachverständigenbüro Schulte'
     CompanyName       = 'Sachverständigenbüro Schulte'
@@ -28,7 +28,8 @@
                           'Get-DUNetDeviceHealth', 'Get-DUNetDeviceHealthFindings', 'Read-DUJsonArray', 'Repair-DUKnownDevice', 'Get-DUInactiveAccount', 'Get-DUInactiveFindings', 'Disable-DUInactiveAccount', 'Enable-DUInactiveAccount', 'Get-DUShareAccess', 'Get-DUShareFindings', 'Export-DUMonthlySecurityReport', 'Register-DUSecurityReportSchedule', 'Unregister-DUSecurityReportSchedule', 'Get-DUVulnOverview', 'Get-DUCertificateHealth', 'Get-DUCertificateFindings', 'Get-DUMonitorUrl', 'Set-DUMonitorUrl', 'Set-DUConfigValue', 'Get-DUBackupHealth', 'Get-DUBackupFindings', 'Export-DUMonitorReport', 'Get-DUMonitorSettings', 'Get-DUNetDeviceProbe', 'Get-DUNetDeviceSettings', 'Invoke-DURawHttp', 'Get-DUOobFirmware', 'Get-DUDriverInventory', 'Invoke-DUDellCommandUpdate', 'Export-DUNetDeviceHealthReport', 'Get-DUFirmwareFromText', 'Test-DUAdRecycleBin', 'Enable-DUAdRecycleBin', 'Get-DUUserRemovalCheck', 'Remove-DUUser', 'Get-DUDeletedUser', 'Restore-DUDeletedUser', 'Find-DUPrintServer', 'Get-DUPrinterHealth', 'Get-DUPrinterHealthData', 'Get-DUPrinterHealthFindings', 'Get-DUPrinterHealthSettings', 'Get-DUPrinterHealthFixPlan', 'Invoke-DUPrinterHealthFix', 'Restore-DUPrinterHealthFix', 'Export-DUPrinterHealthReport', 'Get-DUPrinterNameSuggestion', 'Get-DUPrinterVendor', 'Get-DUPrinterDeviceInfo', 'Test-DUTcpPort',
                           'Get-DUDeviceHealth', 'Get-DUDeviceHealthData', 'Get-DUDeviceHealthFindings', 'Get-DUDeviceHealthFixPlan', 'Invoke-DUDeviceHealthFix', 'Restore-DUDeviceHealthFix', 'Export-DUDeviceHealthReport', 'Test-DULapsSchema', 'Get-DULapsStatus', 'Get-DULapsPolicyValues', 'Initialize-DULaps', 'Get-DULapsPassword', 'Reset-DULapsPassword', 'New-DULocalAdmin', 'Invoke-DUGpoBaselineInteractive', 'Test-DUGpoValueInput',
                           'Test-DUClientReadiness', 'Get-DUClientReadinessFindings', 'Repair-DUClient', 'Enable-DUWorkerGpo', 'New-DUWorkerShare', 'Get-DUWinRMErrorHint',
-                          'Get-DUApproval', 'Set-DUApproval', 'Remove-DUApproval', 'Get-DUApprovalRequest', 'Get-DUWindowsVersionStatus', 'Get-DUFeatureVersionSuggestion')
+                          'Get-DUApproval', 'Set-DUApproval', 'Remove-DUApproval', 'Get-DUApprovalRequest', 'Get-DUWindowsVersionStatus', 'Get-DUFeatureVersionSuggestion',
+                          'Get-DUEdition', 'Test-DULocalBaseline', 'Set-DULocalBaseline', 'Restore-DULocalBaseline', 'Get-DULocalPasswordPolicy', 'Test-DULocalPasswordPolicy', 'Set-DULocalPasswordPolicy', 'Restore-DULocalPasswordPolicy', 'Get-DULocalAccount', 'New-DULocalAccount', 'Set-DULocalAccountEnabled', 'Set-DULocalAdminMembership', 'Reset-DULocalAccountPassword', 'Remove-DULocalAccount', 'Get-DULocalPrinter', 'Remove-DULocalPrinter', 'Clear-DULocalPrintQueue', 'Remove-DULocalUnusedPrinterDriver', 'Get-DUWindowsUpdateHealth', 'Repair-DUWindowsUpdate', 'Register-DULocalUpdateSchedule', 'Get-DULocalUpdateSchedule', 'Unregister-DULocalUpdateSchedule', 'Start-DULocalUpdateSchedule')
     CmdletsToExport   = @()
     VariablesToExport = @()
     AliasesToExport   = @()

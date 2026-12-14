@@ -12,9 +12,12 @@ param([string]$Root, [string]$ZipPath, [string]$OutFile, [string]$Version)
 
 if (-not $Root) { $Root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path) }
 $Root = (Resolve-Path $Root).Path
-$man = Import-PowerShellDataFile (Join-Path $Root 'DomainUpdate\DomainUpdate.psd1')
-if (-not $Version) { $Version = [string]$man.ModuleVersion }
-if (-not $OutFile) { $OutFile = Join-Path $Root "sbom\windomain-toolkit-$Version.cdx.json" }
+$man = Import-PowerShellDataFile (Join-Path $Root 'DomainUpdate/DomainUpdate.psd1')
+# Einzelplatz-Ausgabe (Lokal-Update-Tool) hat eine eigene Versionsnummer in DomainUpdate\Edition.psd1
+$edFile = Join-Path $Root 'DomainUpdate/Edition.psd1'; $ed = $null
+if (Test-Path -LiteralPath $edFile) { $ed = Import-PowerShellDataFile $edFile }
+if (-not $Version) { $Version = if ($ed -and $ed.Version) { [string]$ed.Version } else { [string]$man.ModuleVersion } }
+if (-not $OutFile) { $OutFile = Join-Path $Root "sbom/windomain-toolkit-$Version.cdx.json" }
 $pd = $man.PrivateData.PSData
 $repo = [string]$pd.ProjectUri
 $vendor = [ordered]@{ name = [string]$man.CompanyName; url = @([string]$pd.Website, $repo); contact = @([ordered]@{ name = [string]$man.CompanyName; email = [string]$pd.Contact }) }
@@ -31,7 +34,7 @@ $appRef = $purlBase
 $zipName = "WinDomain-Toolkit-v$Version.zip"
 $app = [ordered]@{
     type = 'application'; 'bom-ref' = $appRef; supplier = $vendor; manufacturer = $vendor; authors = @([ordered]@{ name = [string]$man.Author; email = [string]$pd.Contact })
-    name = 'WinDomain Toolkit'; version = $Version; description = [string]$man.Description
+    name = 'WinDomain Toolkit'; version = $Version; description = $(if ($ed -and $ed.Description) { [string]$ed.Description } else { [string]$man.Description })
     licenses = $mit; copyright = [string]$man.Copyright; purl = $appRef
     externalReferences = @(
         [ordered]@{ type = 'vcs'; url = $repo },

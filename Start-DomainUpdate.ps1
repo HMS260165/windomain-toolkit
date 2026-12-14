@@ -5,6 +5,7 @@
     Installation: .\Start-DomainUpdate.ps1 -SearchBase 'OU=Pilot,OU=Clients,DC=firma,DC=local'
     Einzel-PCs:   .\Start-DomainUpdate.ps1 -ComputerName PC001,PC002 -RebootMode None
     Standalone:   .\Start-DomainUpdate.ps1 -Local            (dieser Computer, als Administrator)
+    mit Treibern: .\Start-DomainUpdate.ps1 -Local -IncludeDrivers   (zusätzlich Treiber aus Windows Update)
     Ring:         .\Start-DomainUpdate.ps1 -Ring Pilot        (Ring aus der Konfiguration, Rings.List)
     Doku:         .\Start-DomainUpdate.ps1 -Documentation      (Doku erzeugen und mailen; -DocDay 1 = nur am 1. des Monats)
 #>
@@ -15,6 +16,9 @@ param(
     [string]$SearchBase,
     [switch]$Local,
     [switch]$ScanOnly,
+    [switch]$IncludeDrivers,
+    [switch]$SkipWinget,
+    [string]$RebootAt,
     [ValidateSet('None', 'IfRequired', 'Force')][string]$RebootMode,
     [string]$Ring,
     [switch]$Documentation,
@@ -50,5 +54,8 @@ $p = @{ ConfigPath = $ConfigPath; ScanOnly = $ScanOnly; Local = $Local; Confirm 
 if ($ComputerName) { $p.ComputerName = $ComputerName }
 if ($SearchBase)   { $p.SearchBase   = $SearchBase }
 if ($RebootMode)   { $p.RebootMode   = $RebootMode }
+if ($IncludeDrivers) { $p.IncludeDrivers = $true }
+if ($SkipWinget)   { $p.SkipWinget   = $true }
+if ($RebootAt)     { $p.RebootAt     = $RebootAt }
 
 Invoke-DomainUpdate @p

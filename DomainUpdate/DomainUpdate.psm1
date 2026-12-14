@@ -15,6 +15,13 @@ $script:ModuleRoot = $PSScriptRoot
 $script:LogFile    = $null
 $script:DUPort     = 5985
 $script:PSDefaultParameterValues = @{}
+# Edition: 'Domain' (WinDomain Toolkit) oder 'Lokal' (Lokal-Update-Tool, Einzelplatz ohne Domäne).
+# Das Lokal-Paket enthält DomainUpdate\Edition.psd1 (wird von Tools\Build-LokalUpdate.ps1 erzeugt); ohne Datei bleibt alles wie bisher.
+$script:DUEdition = 'Domain'; $script:DUProductName = 'WinDomain Toolkit'; $script:DUEditionVersion = ''
+$script:DUEditionFile = Join-Path $PSScriptRoot 'Edition.psd1'
+if (Test-Path -LiteralPath $script:DUEditionFile) {
+    try { $e = Import-PowerShellDataFile -Path $script:DUEditionFile; if ([string]$e.Edition -eq 'Lokal') { $script:DUEdition = 'Lokal'; $script:DUProductName = if ($e.Name) { [string]$e.Name } else { 'Lokal-Update-Tool' }; $script:DUEditionVersion = [string]$e.Version } } catch { }
+}
 
 # =============================================================================
 # Hilfsfunktionen (privat)
@@ -604,6 +611,8 @@ function Invoke-DomainUpdate {
         Nur prüfen und berichten, nichts installieren, kein Neustart.
     .PARAMETER RebootMode
         None | IfRequired | Force (überschreibt die Konfiguration).
+    .PARAMETER IncludeDrivers
+        Treiber aus Windows Update einbeziehen (überschreibt WindowsUpdate.IncludeDrivers der Konfiguration).
     .PARAMETER Selection
         Nur ausgewählte Updates/Pakete installieren. Hashtable je Computer:
         @{ 'PC001' = @{ WindowsUpdate = @('<Update-Titel>'); Winget = @('7zip.7zip'); Chocolatey = @() } }
@@ -629,6 +638,7 @@ function Invoke-DomainUpdate {
         [ValidateSet('None', 'IfRequired', 'Force')][string]$RebootMode,
         [switch]$SkipWindowsUpdate,
         [switch]$SkipWinget,
+        [switch]$IncludeDrivers,
         [hashtable]$Selection,
         [switch]$RebootServers,
         $RebootAt,
@@ -646,6 +656,7 @@ function Invoke-DomainUpdate {
     if ($RebootMode)        { $cfg.Reboot.Mode = $RebootMode }
     if ($SkipWindowsUpdate) { $cfg.WindowsUpdate.Enabled = $false }
     if ($SkipWinget)        { $cfg.Winget.Enabled = $false }
+    if ($IncludeDrivers)    { $cfg.WindowsUpdate.IncludeDrivers = $true }   # Treiber aus Windows Update mit anbieten/installieren
     if ($RebootServers)     { $cfg.Reboot.Servers = $true }
     if ($RebootAt)          { $cfg.Reboot.At = $RebootAt }
     if ($NoCache -or $Local) { $cfg.Cache.Enabled = $false }   # Standalone: kein Server-Cache
@@ -755,7 +766,7 @@ function Invoke-DomainUpdate {
     if (-not $ScanOnly -and -not $Internal -and $cfg.Cache.Enabled -and $cfg.Cache.PrefetchBeforeInstall -ne $false -and $online) {
         Write-DULog "Server-Cache: Scan vorab, damit der Server die Updates einmal zentral lädt ..."
         $pre = @{ ComputerName = $online; ConfigPath = $cfg._ConfigPath; ScanOnly = $true; Internal = $true; PassThru = $true; IgnoreBusy = $true; Confirm = $false }
-        foreach ($k in 'SkipWindowsUpdate', 'SkipWinget') { if ((Get-Variable $k -ValueOnly)) { $pre[$k] = $true } }
+        foreach ($k in 'SkipWindowsUpdate', 'SkipWinget', 'IncludeDrivers') { if ((Get-Variable $k -ValueOnly)) { $pre[$k] = $true } }
         if ($Selection) { $pre.Selection = $Selection }
         if ($InstallIds) { $pre.InstallIds = $InstallIds }
         if ($Credential) { $pre.Credential = $Credential }
@@ -4044,6 +4055,7 @@ function Install-DURsatTools {
 . (Join-Path $PSScriptRoot 'Private\ClientSetup.ps1')
 . (Join-Path $PSScriptRoot 'Private\PowerGuard.ps1')
 . (Join-Path $PSScriptRoot 'Private\Approvals.ps1')
+. (Join-Path $PSScriptRoot 'Private\LocalEdition.ps1')
 
 Export-ModuleMember -Function New-DURdpFile, Stop-DUWorkerRun, Import-DUConfig, Get-DUTargetComputer, Test-DUReachability, Invoke-DomainUpdate, Export-DUReport,
     Install-DUWorker, Uninstall-DUWorker, Get-DUWorkerStatus, Publish-DUWorkerPackage, Import-DUResult,
@@ -4065,4 +4077,5 @@ Export-ModuleMember -Function New-DURdpFile, Stop-DUWorkerRun, Import-DUConfig, 
     Get-DUNetDeviceHealth, Get-DUNetDeviceHealthFindings, Read-DUJsonArray, Repair-DUKnownDevice, Get-DUInactiveAccount, Get-DUInactiveFindings, Disable-DUInactiveAccount, Enable-DUInactiveAccount, Get-DUShareAccess, Get-DUShareFindings, Export-DUMonthlySecurityReport, Register-DUSecurityReportSchedule, Unregister-DUSecurityReportSchedule, Get-DUVulnOverview, Get-DUCertificateHealth, Get-DUCertificateFindings, Get-DUMonitorUrl, Set-DUMonitorUrl, Set-DUConfigValue, Get-DUBackupHealth, Get-DUBackupFindings, Export-DUMonitorReport, Get-DUMonitorSettings, Get-DUNetDeviceProbe, Get-DUNetDeviceSettings, Invoke-DURawHttp, Get-DUOobFirmware, Get-DUDriverInventory, Invoke-DUDellCommandUpdate, Export-DUNetDeviceHealthReport, Get-DUFirmwareFromText, Test-DUAdRecycleBin, Enable-DUAdRecycleBin, Get-DUUserRemovalCheck, Remove-DUUser, Get-DUDeletedUser, Restore-DUDeletedUser, Find-DUPrintServer, Get-DUPrinterHealth, Get-DUPrinterHealthData, Get-DUPrinterHealthFindings, Get-DUPrinterHealthSettings, Get-DUPrinterHealthFixPlan, Invoke-DUPrinterHealthFix, Restore-DUPrinterHealthFix, Export-DUPrinterHealthReport, Get-DUPrinterNameSuggestion, Get-DUPrinterVendor, Get-DUPrinterDeviceInfo, Test-DUTcpPort,
     Get-DUDeviceHealth, Get-DUDeviceHealthData, Get-DUDeviceHealthFindings, Get-DUDeviceHealthFixPlan, Invoke-DUDeviceHealthFix, Restore-DUDeviceHealthFix, Export-DUDeviceHealthReport, Test-DULapsSchema, Get-DULapsStatus, Get-DULapsPolicyValues, Initialize-DULaps, Get-DULapsPassword, Reset-DULapsPassword, New-DULocalAdmin, Invoke-DUGpoBaselineInteractive, Test-DUGpoValueInput,
     Test-DUClientReadiness, Get-DUClientReadinessFindings, Repair-DUClient, Enable-DUWorkerGpo, New-DUWorkerShare, Get-DUWinRMErrorHint,
-    Get-DUApproval, Set-DUApproval, Remove-DUApproval, Get-DUApprovalRequest, Get-DUWindowsVersionStatus, Get-DUFeatureVersionSuggestion
+    Get-DUApproval, Set-DUApproval, Remove-DUApproval, Get-DUApprovalRequest, Get-DUWindowsVersionStatus, Get-DUFeatureVersionSuggestion,
+    Get-DUEdition, Test-DULocalBaseline, Set-DULocalBaseline, Restore-DULocalBaseline, Get-DULocalPasswordPolicy, Test-DULocalPasswordPolicy, Set-DULocalPasswordPolicy, Restore-DULocalPasswordPolicy, Get-DULocalAccount, New-DULocalAccount, Set-DULocalAccountEnabled, Set-DULocalAdminMembership, Reset-DULocalAccountPassword, Remove-DULocalAccount, Get-DULocalPrinter, Remove-DULocalPrinter, Clear-DULocalPrintQueue, Remove-DULocalUnusedPrinterDriver, Get-DUWindowsUpdateHealth, Repair-DUWindowsUpdate, Register-DULocalUpdateSchedule, Get-DULocalUpdateSchedule, Unregister-DULocalUpdateSchedule, Start-DULocalUpdateSchedule

@@ -179,6 +179,14 @@ powershell.exe -ExecutionPolicy Bypass -File C:\Tools\DomainUpdate\Show-DomainUp
 
 Intern läuft derselbe Worker als SYSTEM-Task, nur eben lokal. Reports landen wie gewohnt unter `Reporting.OutputPath`. Auch im Push-Modus wird der eigene Rechner automatisch lokal bearbeitet, wenn er in der Liste steht. Funktioniert auf Windows 11 und Windows Server 2025 (winget ist auf Server 2025 mit dabei; fehlt es, laufen die Windows-Updates trotzdem).
 
+## Lokal-Update-Tool: Einzelplatz-Ausgabe ohne Domäne (ab v5.2)
+
+Aus derselben Codebasis entsteht das **[Lokal-Update-Tool](https://github.com/HMS260165/lokal-update-tool)** für einen einzelnen Windows-PC ohne Domäne: nur die Menüs, die dort sinnvoll sind (Updates mit optionalen Treibern, Reparatur von Windows Update, automatisches Update nach Zeitplan, Geräteprüfung, Sicherheitsvorlagen und Kennwortrichtlinie lokal, lokale Benutzer und Drucker, Datensicherung, Zertifikate). AD, GPO, WinRM, Worker-Verteilung, Ringe, Cache und Netzwerkdoku fehlen dort.
+
+- Gebaut wird es mit `Tools\Build-LokalUpdate.ps1 -OutDir <Ordner> -Version 1.0.0 -Commit <Commit>`. Das Skript kopiert Modul und Oberfläche, schreibt `DomainUpdate\Edition.psd1` (Edition = 'Lokal') und trennt alle Daten von einer parallel installierten Domänen-Version (`C:\ProgramData\LokalUpdate`, `C:\LokalUpdate\Reports`, Aufgaben `LokalUpdate-*` unter `\LokalUpdate\`). CMD-Startdateien und README kommen aus `Tools\Lokal\`.
+- Fehlerbehebungen werden nur hier gemacht; das Lokal-Update-Tool hat eigene Versionsnummern (ab 1.0.0).
+- Ohne `Edition.psd1` ändert sich am WinDomain Toolkit nichts. Die neuen Funktionen (`Repair-DUWindowsUpdate`, `Register-DULocalUpdateSchedule`, `Test-DULocalBaseline`, `Get-DULocalAccount` …) gibt es auch hier für den eigenen Computer.
+
 ## WinRM auf den Clients einschalten
 
 Bei Windows 11 ist WinRM ab Werk **aus**. Dann meldet das Tool „Rechner antwortet, Port 5985 geschlossen“ oder „Zeitüberschreitung (Firewall …)“. **Erreichbarkeit prüfen** zeigt den Grund je Client in der Spalte *Ergebnis* und zählt die Gründe im Log zusammen.
@@ -289,10 +297,13 @@ Im Tab ② filtern („P1 + P2“) oder mit **Nur P1 + P2** anhaken. Report und 
 | Update deinstallieren (wusa, ersatzweise DISM, ohne Neustart; optional gleich sperren) | Verlauf-Tab „Markiertes deinstallieren“, Menü *Updates und Software* | `Uninstall-DUUpdate -ComputerName PC1 -KB KB5048667 -AlsoBlock` |
 | Update-Verlauf je Computer (Windows Update + von DomainUpdate installierte Pakete) | Verlauf-Tab | `Get-DUUpdateHistory -ComputerName PC1`, `Updates\Update-Verlauf.cmd` |
 | Reparatur: Update-Cache leeren (Dienste stoppen, SoftwareDistribution + catroot2 umbenennen) | Menü *Updates und Software* | `Reset-DUUpdateCache -ComputerName PC1`, `Updates\Update-Cache-Leeren.cmd` |
+| Windows Update dieses Computers prüfen und in Stufen reparieren: Dienste, Cache, DISM, SFC, winget, Reste alter WSUS-Einträge (mit Sicherung, ohne Neustart) (ab v5.2) | Menü *Updates und Software › Windows Update prüfen und reparieren* (im Lokal-Modus) | `Get-DUWindowsUpdateHealth`, `Repair-DUWindowsUpdate -WhatIf`, `Repair-DUWindowsUpdate -Full` |
 
 Hinweis: Kumulative Windows-11-Updates (LCU) lassen sich oft nicht per wusa entfernen. Das Tool versucht dann DISM und meldet sonst, dass es nur über *Einstellungen › Update-Verlauf* geht.
 
 ## Zeitgesteuert (z. B. jeden Mittwoch 12:00)
+
+Für einen **einzelnen Computer** (ab v5.2): `Register-DULocalUpdateSchedule -Days Wednesday -Time 12:00 -IncludeDrivers` richtet eine SYSTEM-Aufgabe ein (Treiber optional, Neustart Standard aus, Lauf wird nachgeholt). Für die Domäne:
 
 ```powershell
 $a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -File C:\Tools\DomainUpdate\Start-DomainUpdate.ps1'

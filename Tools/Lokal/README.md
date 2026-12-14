@@ -1,0 +1,83 @@
+﻿# Lokal-Update-Tool – einen Windows-PC aktuell, sicher und gepflegt halten
+
+**Lokal-Update-Tool** ist eine kostenlose PowerShell-Sammlung mit grafischer Oberfläche für **einen einzelnen Windows-Computer ohne Domäne** (Einzelplatz, Homeoffice, kleines Büro ohne Server). Es installiert Windows-Updates, Treiber und Programm-Updates (winget), repariert ein hängendes Windows Update, aktualisiert auf Wunsch automatisch nach Zeitplan und prüft den Computer auf Sicherheit und Betrieb – jeweils mit Ampel, Empfehlung und Link zur Herstelleranleitung.
+
+Grundsätze: Jede Änderung zeigt vorher eine Vorschau, fragt nach (Standard: Nein) und legt eine Sicherung an. Das Tool startet **nie** von selbst neu, außer Sie stellen es ausdrücklich ein. Für jede Aufgabe gibt es eine CMD-Startdatei (Doppelklick, fragt nach Administratorrechten).
+
+- **Download:** unter [Releases](https://github.com/HMS260165/lokal-update-tool/releases) das ZIP laden, entpacken (z. B. nach `C:\LokalUpdate`), `Lokal-Update-Tool.cmd` doppelklicken.
+- **Konfiguration:** beim ersten Start wird aus `DomainUpdate\Config\DomainUpdate.config.default.psd1` die eigene `DomainUpdate.config.psd1` erzeugt. Sie wird bei Updates nie überschrieben.
+- **Daten:** Berichte unter `C:\LokalUpdate\Reports`, Arbeitsordner `C:\ProgramData\LokalUpdate`, geplante Aufgaben unter `\LokalUpdate\`. Ein parallel installiertes WinDomain Toolkit wird nicht berührt.
+- **Getestet** für Windows 11 mit Windows PowerShell 5.1. Benutzung auf eigene Verantwortung.
+
+Das Lokal-Update-Tool ist die Einzelplatz-Ausgabe des [WinDomain Toolkit](https://github.com/HMS260165/windomain-toolkit) und wird aus dessen Quellcode erzeugt (Fehlerbehebungen gelten für beide). Das Modul heißt deshalb technisch weiterhin `DomainUpdate`.
+
+## Autor und Lizenz
+
+**Sachverständigenbüro Schulte** – Webseite: [itschulte.de](https://itschulte.de) – Kontakt: [info@itschulte.de](mailto:info@itschulte.de) – GitHub: [HMS260165](https://github.com/HMS260165)
+
+Lizenz: [MIT](LICENSE). Fehler und Wünsche gern als [Issue](https://github.com/HMS260165/lokal-update-tool/issues).
+
+## Was es kann
+
+| Bereich | Inhalt |
+|---|---|
+| Updates | Windows Update (Sicherheit, Qualität, optional **Treiber**), Programme per winget, Ablauf ① Scannen → ② Auswahl installieren → ③ Status prüfen, offene Updates nach Dringlichkeit (CISA KEV, EPSS), Update-Verlauf, Updates sperren/deinstallieren |
+| Freigaben | Funktionsupdates (z. B. Windows 11 26H2) und neue Hauptversionen von Programmen erst nach Freigabe |
+| **Reparatur von Windows Update** | Diagnose (Dienste, ausstehender Neustart, Speicherplatz, Update-Cache, Komponentenspeicher, Zeit, alte WSUS-Einträge einer früheren Domäne, Fehler im Verlauf) und Reparatur in Stufen: Dienste, Update-Cache leeren, DISM, SFC, winget zurücksetzen, WSUS-Reste entfernen (mit Sicherung) |
+| **Automatisches Update** | Zeitplan (täglich oder an Wochentagen, Uhrzeit), installieren oder nur prüfen, **optional mit Treibern**, winget an/aus, Neustart aus / nur wenn nötig / immer, PC aus dem Energiesparmodus wecken, Lauf wird nachgeholt, wenn der PC zum Termin aus war |
+| Neustart | jetzt, geplant oder wiederkehrend – wartet immer, bis laufende Installationen fertig sind |
+| Software | installieren, deinstallieren, Inventar; Treiber und BIOS (Dell Command Update) |
+| Gerät prüfen | Sicherheit, Betrieb und Härtung mit Ampel und Herstellerlink (Defender, Firewall, BitLocker, Secure Boot, TPM, Kontosperre, SMBv1, Speicherplatz, Ereignisse …) |
+| Sicherheitsvorlagen | Defender, Microsoft 365 Apps, Edge, Chrome nach Hersteller-Baseline (Basis / Empfohlen / Streng) direkt lokal setzen, rückgängig machbar |
+| Kennwortrichtlinie | lokale Kennwort- und Sperrrichtlinie nach Microsoft-Empfehlung, BSI-Orientierung oder eigenen Werten |
+| Lokale Benutzer | Konten und Administratoren mit Ampel, neues Konto (Standard oder Admin, Startkennwort einmalig angezeigt), deaktivieren/aktivieren, Adminrechte, neues Kennwort. Inaktive Konten werden nur vorgeschlagen; das letzte aktive Administrator-Konto bleibt immer erhalten |
+| Drucker | Drucker, Anschlüsse (WSD-Hinweis), Treiberalter, hängende Aufträge, Warteschlange leeren, unbenutzte Treiber entfernen |
+| Überwachung | Datensicherung (Dateiversionsverlauf, Windows-Sicherung, OneDrive-Ordnersicherung, Veeam Agent, Schattenkopien), ablaufende Zertifikate, Sicherheitsampel, Systemdetails als Bericht |
+
+## Inhalt
+
+```
+LokalUpdate\
+├─ Lokal-Update-Tool.cmd             Doppelklick: Oberfläche (der normale Einstieg)
+├─ README.md, LICENSE
+├─ Updates\
+│  ├─ Updates-Pruefen.cmd            nur prüfen, was fehlt (optional mit Treibern)
+│  ├─ Updates-Installieren.cmd       installieren (fragt nach Treibern, winget und Neustart, Standard: aus)
+│  ├─ Update-Reparatur.cmd           Windows Update prüfen und reparieren (Vorschau, Rückfrage)
+│  ├─ Automatik-Einrichten.cmd       automatisches Update nach Zeitplan einrichten, jetzt ausführen, entfernen
+│  ├─ Update-Verlauf.cmd             Update-Verlauf anzeigen
+│  └─ Freigaben.cmd                  Funktionsupdates und neue Hauptversionen freigeben
+├─ Pruefung\
+│  ├─ Geraete-Pruefung.cmd           diesen Computer prüfen (Ampel, Empfehlung, Link), Bericht HTML/PDF/CSV
+│  ├─ Datensicherung-Zertifikate.cmd Datensicherung und ablaufende Zertifikate
+│  └─ System-Details.cmd             Systemdetails als HTML-Bericht
+├─ Sicherheit\
+│  ├─ Sicherheitsvorlagen.cmd        Defender/Office/Edge/Chrome prüfen und setzen
+│  ├─ Kennwortrichtlinie.cmd         lokale Kennwortrichtlinie prüfen und setzen
+│  └─ Lokale-Benutzer.cmd            lokale Konten anzeigen, anlegen, deaktivieren
+├─ Drucker\Drucker.cmd               Drucker prüfen, Warteschlange leeren
+├─ Software\                         Software installieren / deinstallieren
+├─ Neustart\                         Neustart jetzt / planen / anzeigen
+├─ Tools\Build-SBOM.ps1              SBOM (CycloneDX) zum Release erzeugen
+└─ DomainUpdate\                     PowerShell-Modul (technischer Name)
+```
+
+## Befehle (PowerShell als Administrator)
+
+```powershell
+Import-Module C:\LokalUpdate\DomainUpdate\DomainUpdate.psd1
+Get-DUWindowsUpdateHealth                                   # Windows Update prüfen
+Repair-DUWindowsUpdate -WhatIf                              # Reparatur: Vorschau
+Repair-DUWindowsUpdate -Full                                # komplett (Dienste, Cache, DISM, SFC, winget)
+Register-DULocalUpdateSchedule -Days Wednesday -Time 12:00 -IncludeDrivers   # automatisch, mit Treibern
+Get-DULocalUpdateSchedule
+C:\LokalUpdate\Start-DomainUpdate.ps1 -Local -IncludeDrivers -RebootMode None
+Test-DULocalBaseline -Level Empfohlen
+Test-DULocalPasswordPolicy -Profile Microsoft
+Get-DULocalAccount
+Get-DUDeviceHealth
+```
+
+## Updates
+
+Neue Versionen unter [Releases](https://github.com/HMS260165/lokal-update-tool/releases) laden und über den vorhandenen Ordner entpacken. Die eigene Konfiguration (`DomainUpdate.config.psd1`), Freigaben und Berichte bleiben erhalten.
