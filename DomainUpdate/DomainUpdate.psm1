@@ -3239,6 +3239,14 @@ function Initialize-DUCache {
     Write-DULog "In der Konfiguration eintragen: Cache.Enabled = `$true, Cache.Path = '$Path', Cache.Share = '$unc'" 'OK'
     [pscustomobject]@{ Path = $Path; Share = $unc }
 }
+function Test-DUCacheableWuUrl {
+    # $true für klassische WU-Dateien (Endung .cab/.msu/.psf/.exe/.esd/.wim/.msi), $false für UUP-Teile
+    # (filestreamingservice / Dateiname ohne Endung), deren Links an den anfragenden Client gebunden sind
+    param([string]$Url)
+    try { $uri = [uri]$Url } catch { return $false }
+    if ($uri.AbsolutePath -match '(?i)/filestreamingservice/') { return $false }
+    [IO.Path]::GetExtension($uri.AbsolutePath) -match '(?i)^\.(cab|msu|psf|exe|esd|wim|msi|msix|appx|appxbundle|msixbundle)$'
+}
 function Sync-DUCache {
     <#
     .SYNOPSIS  Lädt alles, was die Clients laut Scan brauchen, einmal auf den Server: Windows-Update-Dateien (Microsoft-Download-URLs
@@ -3260,12 +3268,24 @@ function Sync-DUCache {
 
     # --- Windows Update: Dateien direkt von Microsoft (gleiche URLs, die der Client selbst nutzen würde) ---
     if ($cfg.Cache.WindowsUpdate -ne $false) {
-        $urls = @($need | Where-Object Type -eq 'WindowsUpdate' | ForEach-Object { ([string]$_.Files) -split '\s+' } | Where-Object { $_ -match '^https?://' } | Sort-Object -Unique)
+        $all = @($need | Where-Object Type -eq 'WindowsUpdate' | ForEach-Object { ([string]$_.Files) -split '\s+' } | Where-Object { $_ -match '^https?://' } | Sort-Object -Unique)
+        # Nur klassische Update-Dateien (.cab/.msu/.psf/.exe …) lassen sich zentral laden. UUP-Pakete neuer
+        # Windows-11-Updates (filestreamingservice, Dateiname = GUID ohne Endung, oft Tausende Teile) haben zeitlich
+        # signierte Links nur für den anfragenden Client - der Server bekommt 403. Diese lädt jeder Client selbst.
+        $urls = @($all | Where-Object { Test-DUCacheableWuUrl $_ })
+        # gleiche Datei unter mehreren Links (andere Parameter/Spiegel) nur einmal laden
+        $urls = @($urls | Group-Object { [IO.Path]::GetFileName(([uri]$_).AbsolutePath).ToLowerInvariant() } | ForEach-Object { $_.Group[0] })
+        $uup = $all.Count - $urls.Count
+        if ($uup) { Write-DULog "Server-Cache: $uup Windows-Update-Teile sind UUP-Pakete mit client-gebundenen Links (z. B. kumulative Updates/Funktionsupdates für Windows 11) - die lädt jeder Client selbst (Übermittlungsoptimierung)." }
         $todo = @($urls | Where-Object { -not (Test-Path -LiteralPath (Join-Path $root ('WU\' + [IO.Path]::GetFileName(([uri]$_).AbsolutePath)))) })
         Write-DULog "Server-Cache: Windows Update $($urls.Count) Dateien benötigt, $($todo.Count) neu zu laden."
-        $i = 0
+        $i = 0; $denied = 0
         foreach ($u in $todo) {
             $i++
+            if ($denied -ge 5) {
+                Write-DULog "Server-Cache: Microsoft verweigert den Download $denied-mal hintereinander (403) - Abbruch, die restlichen $($todo.Count - $i + 1) Dateien laden die Clients selbst." 'WARN'
+                break
+            }
             $name = [IO.Path]::GetFileName(([uri]$u).AbsolutePath)
             $dst = Join-Path $root "WU\$name"; $tmp = "$dst.part"
             Write-DULog "Server-Cache: lade WU $i/$($todo.Count) $name"
@@ -3274,7 +3294,13 @@ function Sync-DUCache {
                 catch { Write-DULog "Server-Cache: BITS nicht möglich ($($_.Exception.Message)), lade direkt …"; Invoke-WebRequest -Uri $u -OutFile $tmp -UseBasicParsing -ErrorAction Stop }
                 Move-Item -LiteralPath $tmp -Destination $dst -Force
             }
-            catch { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue; Write-DULog "Server-Cache: $name nicht geladen ($($_.Exception.Message)) - Clients laden selbst." 'WARN' }
+            catch {
+                Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+                if ($_.Exception.Message -match '403|Unzulässig|Forbidden|Zugriffsrechte') { $denied++ } else { $denied = 0 }
+                Write-DULog "Server-Cache: $name nicht geladen ($($_.Exception.Message)) - Clients laden selbst." 'WARN'
+                continue
+            }
+            $denied = 0
         }
     }
     # --- winget: Installer einmal laden (winget download prüft die SHA256-Prüfsumme) ---

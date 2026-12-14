@@ -1011,7 +1011,6 @@ catch { Out-RunLog "FEHLER: Hintergrundprozess: $($_.Exception.Message)" }
 
 function Invoke-RunMessage([string]$msg) {
     Add-Log $msg
-    Add-Log $msg
     if ($msg -match 'Reports: (.+)$') { $state.ReportDir = $Matches[1].Trim() }
     if ($msg -match '\] (\S+) : Wartung \| (.+)$') {
         $c = Find-Client $Matches[1]

@@ -577,6 +577,11 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Korrektur v5.1.3: Server-Cache lädt keine UUP-Teile mehr (403), Protokoll ohne Doppelzeilen
+
+- **Server-Cache:** Neue kumulative Updates und Funktionsupdates für Windows 11 kommen als UUP-Pakete mit Tausenden Teilen (Dateiname = GUID). Deren Download-Links sind zeitlich signiert und an den anfragenden Client gebunden, der Server bekommt nur „403 Unzulässig“. Der Cache lädt jetzt nur noch klassische Update-Dateien (.cab, .msu, .psf, .exe …) und meldet die UUP-Teile in einer Zeile; diese lädt jeder Client selbst (Übermittlungsoptimierung). Gleiche Dateien unter verschiedenen Links werden nur einmal geladen. Nach 5 Ablehnungen (403) hintereinander bricht der Cache ab, statt jede Datei einzeln zu versuchen.
+- **Protokoll:** Seit 5.1.2 erschien jede Zeile im Protokollfenster doppelt. Behoben.
+
 ## Korrektur v5.1.2: Oberfläche friert beim Scan nicht mehr ein
 
 Beim Scan mehrerer Computer konnte die Oberfläche stehen bleiben: Alle Zeilen zeigten „Läuft … / gestartet …“, aber es kamen keine Meldungen und keine Laufzeit. Der Lauf teilte sich den Prozess und die Zeitgeber mit der Oberfläche; ein Ergebnisfenster (z. B. Clientprüfung oder „Worker verteilen“) aus einem Zeitgeber-Ereignis hielt die Laufanzeige an.
