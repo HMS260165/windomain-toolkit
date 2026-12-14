@@ -37,7 +37,18 @@
                                 'Sicherheitsupdates','Kritische Updates','Updaterollups','Definitionsupdates')
         IncludeDrivers      = $false
         ExcludeKB           = @()         # z. B. @('KB5034441')
-        ExcludeTitlePattern = @('*Preview*','*Vorschau*','*Feature update*','*Funktionsupdate*')
+        ExcludeTitlePattern = @('*Preview*','*Vorschau*','*Feature update*','*Funktionsupdate*')   # Funktionsupdates steuert ab v5.1 die Freigabeliste (FeatureUpdates)
+    }
+
+    # -------------------------------------------------------------------------
+    # Windows-Funktionsupdates (z. B. Windows 11 26H2) nur mit Freigabe (ab v5.1.0)
+    # Freigaben: GUI "Updates und Software > Freigaben (Funktionsupdates, Hauptversionen)",
+    #            Updates\Freigaben.cmd oder Set-DUApproval. Ablage Config\Approvals.json
+    # -------------------------------------------------------------------------
+    FeatureUpdates = @{
+        Manage              = $true        # Zielversion (Richtlinie TargetReleaseVersion) auf den Clients setzen:
+                                           # ohne Freigabe bleibt jeder PC auf seiner Version, mit Freigabe wird auf die freigegebene Version angehoben
+        ProductVersion      = 'Windows 11' # Produkt für neue Freigaben
     }
 
     # -------------------------------------------------------------------------
@@ -51,6 +62,9 @@
         Force               = $false
         Retries             = 2           # Wiederholungen bei vorübergehenden Fehlern (andere Installation läuft, Download, Quelle)
         TimeoutMinutes      = 30          # Zeitlimit je Paket; hängende Installer werden danach beendet
+        MajorUpgradeApproval  = $true     # neue Hauptversion (z. B. 24.x -> 25.x) erst nach Freigabe installieren (ab v5.1.0)
+        MajorUpgradeExemptIds = @('Google.Chrome*','Microsoft.Edge*','Mozilla.Firefox*','Brave.Brave*','Opera.Opera*',
+                                  'Vivaldi.Vivaldi','Mozilla.Thunderbird*','Microsoft.VCRedist*','Microsoft.DotNet*','Microsoft.WindowsAppRuntime*')   # wechseln ständig die Hauptversion: ohne Freigabe
     }
 
     # -------------------------------------------------------------------------

@@ -224,6 +224,7 @@ namespace DUGui34 {
       <MenuItem Header="_Updates und Software">
         <MenuItem Name="MnuVulnOverview" Header="Offene Updates nach Dringlichkeit (KEV/EPSS, alle Computer) …"/>
         <MenuItem Name="MnuHistory" Header="Update-Verlauf der gewählten Computer"/>
+        <MenuItem Name="MnuApprovals" Header="Freigaben: Funktionsupdates (z. B. Windows 11 26H2) und neue Hauptversionen …"/>
         <Separator/>
         <MenuItem Name="MnuBlockKB" Header="Update / Paket zentral sperren …"/>
         <MenuItem Name="MnuUninstallKB" Header="Update (KB) deinstallieren …"/>
@@ -4203,6 +4204,110 @@ $ui.MnuVulnOverview.Add_Click({ try { Start-VulnOverview } catch { Add-Log "FEHL
 $ui.MnuCerts.Add_Click({ try { Start-CertCheck } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuBackup.Add_Click({ try { Start-BackupCheck } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuMonReport.Add_Click({ try { Start-MonReport } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+# ------------------------------ Freigaben: Funktionsupdates und Hauptversionen (v5.1) ------------------------------
+function Get-ApprovalScopeGui([string]$Title, [string]$Default = '') {
+    # Bereich abfragen: leer = alle, sonst Ringnamen und/oder Computer (Komma)
+    $rings = @()
+    try { $rings = @((Import-DUConfig -Path $ui.TxtConfig.Text).Rings.List | ForEach-Object { [string]$_.Name } | Where-Object { $_ }) } catch { }
+    $v = Show-Input "Für welche Computer?`n`nleer = alle Computer`nRing(e): $(if ($rings) { $rings -join ', ' } else { '(keine Ringe konfiguriert)' })`noder Computernamen`n`nMehrere mit Komma, z. B.: Pilot  oder  PC01, PC02" $Title $Default
+    if ($null -eq $v) { return $null }
+    $tok = @($v -split '\s*[,;]\s*' | Where-Object { $_ })
+    @{ Ring = @($tok | Where-Object { $rings -contains $_ }); ComputerName = @($tok | Where-Object { $rings -notcontains $_ }) }
+}
+function Read-ApprovalDateGui([string]$Prompt, [string]$Title, [string]$Default) {
+    $v = Show-Input $Prompt $Title $Default
+    if ($null -eq $v) { return $false }
+    $v = $v.Trim(); if (-not $v) { return '' }
+    foreach ($fmt in 'dd.MM.yyyy', 'd.M.yyyy', 'yyyy-MM-dd') { try { return [datetime]::ParseExact($v, $fmt, $null) } catch { } }
+    [System.Windows.MessageBox]::Show("Datum '$v' nicht erkannt (TT.MM.JJJJ).", 'Freigaben') | Out-Null; $false
+}
+function Get-ApprovalRowsGui {
+    $cfgPath = $ui.TxtConfig.Text
+    $rows = New-Object System.Collections.Generic.List[object]
+    foreach ($r in @(Get-DUApprovalRequest -ConfigPath $cfgPath)) {
+        $amp = if ($r.Status -eq 'Freigabe nötig') { 'Gelb' } elseif ($r.Status -like 'Gesperrt*') { 'Rot' } elseif ($r.Status -like 'Zurückgestellt*') { 'Info' } else { 'Grün' }
+        $rows.Add([pscustomobject]@{ Ampel = $amp; Art = 'Anfrage'; Typ = $r.Typ; Type = $r.Type; Id = $r.Id; Version = $r.Version; Gilt = $r.Status; Bereich = "$($r.Anzahl) Computer warten"
+            Computer = $r.Computer; Key = ''; Name = $r.Name; VonVersion = $r.VonVersion; Link = $r.Link })
+    }
+    foreach ($a in @(Get-DUApproval -ConfigPath $cfgPath)) {
+        $amp = switch ($a.Effective) { 'Approved' { 'Grün' } 'Blocked' { 'Rot' } default { 'Info' } }
+        $rows.Add([pscustomobject]@{ Ampel = $amp; Art = 'Freigabe'; Typ = $a.Typ; Type = $a.Type; Id = $a.Id; Version = $a.Version; Gilt = $a.Gilt; Bereich = $a.Bereich
+            Computer = (@($a.Computers) -join ', '); Key = $a.Key; Name = $(if ($a.Reason) { "Grund: $($a.Reason)" } else { '' }); VonVersion = ''
+            Link = $(if ($a.Type -eq 'FeatureUpdate') { 'https://learn.microsoft.com/windows/release-health/windows11-release-information' } else { '' }); By = $a.By; At = $a.At })
+    }
+    $rows
+}
+function Set-ApprovalGui([object[]]$Sel, [string]$Status) {
+    $s = @($Sel)[0]
+    $type = if ($s) { $s.Type } else { $null }; $id = if ($s) { $s.Id } else { '' }; $ver = if ($s) { $s.Version } else { '' }
+    if (-not $type) {
+        $t = Show-Input "Was soll freigegeben werden?`n`nW = Windows-Funktionsupdate (z. B. Windows 11 26H2)`nP = neue Hauptversion eines winget-Pakets" 'Neue Freigabe' 'W'
+        if (-not $t) { return }
+        $type = if ($t.Trim().ToUpper() -eq 'P') { 'Winget' } else { 'FeatureUpdate' }
+    }
+    if ($type -eq 'FeatureUpdate') {
+        if (-not $id) { $id = 'Windows 11' }
+        $sug = @(); try { $sug = @(Get-DUFeatureVersionSuggestion -Config (Import-DUConfig -Path $ui.TxtConfig.Text)) } catch { }
+        $ver = Show-Input "Windows-Version (Format 26H2):`n`nVorschläge: $($sug -join ', ')`n`nVersionen und Supportende: Microsoft Windows 11 release information (Knopf 'Microsoft-Versionsinfo')." "${id}: Version" $(if ($ver) { $ver } elseif ($sug) { $sug[0] } else { '' })
+        if (-not $ver) { return }
+    }
+    else {
+        $id = Show-Input 'winget-Paket-Id (Wildcards erlaubt, z. B. 7zip.7zip):' 'winget-Paket' $id; if (-not $id) { return }
+        $ver = Show-Input "Neue Hauptversion von $id (Zahl, z. B. 25)`noder * = jede neue Hauptversion dieses Pakets:" 'Hauptversion' $(if ($ver) { $ver } else { '*' }); if (-not $ver) { return }
+    }
+    $scope = Get-ApprovalScopeGui "$id $ver" ''
+    if ($null -eq $scope) { return }
+    $from = ''
+    if ($Status -eq 'Approved') {
+        $from = Read-ApprovalDateGui "Genehmigt ab (TT.MM.JJJJ)`nleer = sofort" 'Genehmigen' ''
+        if ($from -is [bool]) { return }
+    }
+    elseif ($Status -eq 'Deferred') {
+        $from = Read-ApprovalDateGui "Zurückstellen bis (TT.MM.JJJJ)`nAb diesem Tag gilt die Freigabe automatisch.`nleer = ohne Datum (bis Sie genehmigen)" 'Zurückstellen' ((Get-Date).AddDays(30).ToString('dd.MM.yyyy'))
+        if ($from -is [bool]) { return }
+    }
+    $reason = Show-Input 'Grund / Notiz (optional):' 'Freigabe' ''
+    if ($null -eq $reason) { return }
+    $statusText = @{ Approved = 'Genehmigen'; Deferred = 'Zurückstellen'; Blocked = 'Sperren' }[$Status]
+    $scopeText = @(@($scope.Ring | ForEach-Object { "Ring $_" }) + @($scope.ComputerName)) -join ', '
+    $msg = "$statusText`: $id $ver`nFür: $(if ($scopeText) { $scopeText } else { 'alle Computer' })$(if ($from) { "`nDatum: $($from.ToString('dd.MM.yyyy'))" })"
+    if ($type -eq 'FeatureUpdate' -and $Status -eq 'Approved') { $msg += "`n`nDie Clients erhalten beim nächsten Lauf die Zielversion $ver und installieren das Funktionsupdate. Danach ist ein Neustart nötig (Neustart-Einstellung des Laufs)." }
+    if ([System.Windows.MessageBox]::Show($msg, 'Freigabe speichern', 'YesNo', 'Question', 'No') -ne 'Yes') { return }
+    $p = @{ Type = $type; Id = $id; Version = $ver; Status = $Status; ConfigPath = $ui.TxtConfig.Text; Confirm = $false }
+    if ($from) { $p.From = $from }
+    if ($scope.Ring) { $p.Ring = $scope.Ring }
+    if ($scope.ComputerName) { $p.ComputerName = $scope.ComputerName }
+    if ($reason) { $p.Reason = $reason }
+    Set-DUApproval @p
+    Add-Log "Freigabe gespeichert: $statusText $id $ver ($(if ($scopeText) { $scopeText } else { 'alle Computer' }))"
+    'reload'
+}
+function Show-ApprovalGrid {
+    Show-ActionGrid 'Freigaben: Windows-Funktionsupdates und neue Hauptversionen' { @(Get-ApprovalRowsGui) } @('@Ampel=Stand', 'Art', 'Typ', 'Id=Produkt / Paket', 'Version', 'Gilt=Status', 'Bereich=Für', 'Computer') @(
+        @{ Label = 'Genehmigen …'; Icon = 0xE8FB; IconColor = '#2E7D32'; Default = $true; Act = { param($s) Set-ApprovalGui $s 'Approved' } }
+        @{ Label = 'Zurückstellen …'; Icon = 0xE823; Act = { param($s) Set-ApprovalGui $s 'Deferred' } }
+        @{ Label = 'Sperren …'; Icon = 0xE72E; Act = { param($s) Set-ApprovalGui $s 'Blocked' } }
+        @{ Label = 'Freigabe entfernen'; Icon = 0xE74D; NeedSel = $true; When = { param($s) [bool]@($s | Where-Object { $_.Key }) }; Act = { param($s)
+            $k = @($s | Where-Object { $_.Key }); if (-not $k) { return }
+            if ([System.Windows.MessageBox]::Show("$($k.Count) Freigabe(n) entfernen?`n$(($k | ForEach-Object { "$($_.Id) $($_.Version) ($($_.Bereich))" }) -join "`n")`n`nDanach gilt wieder: Freigabe nötig. Eine Zielversion, die schon installiert ist, wird nicht zurückgenommen.", 'Freigabe entfernen', 'YesNo', 'Question', 'No') -ne 'Yes') { return }
+            Remove-DUApproval -Key @($k.Key) -ConfigPath $ui.TxtConfig.Text -Confirm:$false; 'reload' } }
+        @{ Label = 'Betroffene in der Hauptliste anhaken'; Icon = 0xE73A; NeedSel = $true; When = { param($s) [bool]@($s | Where-Object { $_.Art -eq 'Anfrage' -or $_.Computer }) }; Act = { param($s)
+            $names = @($s | ForEach-Object { ([string]$_.Computer) -split '\s*,\s*' } | Where-Object { $_ } | ForEach-Object { $_.ToUpper() } | Sort-Object -Unique)
+            $n = 0; foreach ($c in @($clients)) { $short = ([string]$c.Name -split '\.')[0].ToUpper(); if ($names -contains $short) { $c.Selected = $true; $n++ } }
+            try { $ui.GridClients.Items.Refresh() } catch { }
+            Add-Log "Freigaben: $n Computer in der Hauptliste angehakt ($($names -join ', '))." } }
+        @{ Label = 'Windows-Version je Computer …'; Icon = 0xE7F8; NoMenu = $true; Act = { param($s) Show-WindowsVersionGrid } }
+        @{ Label = 'Microsoft-Versionsinfo'; Icon = 0xE897; NoMenu = $true; Act = { param($s) Start-Process 'https://learn.microsoft.com/windows/release-health/windows11-release-information' } }
+    ) 'Windows-Funktionsupdates (z. B. Windows 11 26H2) und neue Hauptversionen von winget-Paketen (z. B. 7-Zip 24 auf 25) werden nur nach Freigabe installiert. Ohne Freigabe bleibt jeder PC auf seiner Windows-Version (Richtlinie Zielversion, FeatureUpdates.Manage), auch wenn Windows Update im Hintergrund selbst sucht. Deshalb erscheint eine neue Windows-Version meist nicht als Anfrage: Mit "Genehmigen …" ohne markierte Zeile die Version eintragen, am besten zuerst für den Ring Pilot. Zurückgestellt = ab dem Datum automatisch genehmigt. Gesperrt hat Vorrang. Browser und Laufzeiten mit ständig neuer Hauptversion sind ausgenommen (Winget.MajorUpgradeExemptIds). Anfragen stammen aus dem letzten Lauf je Computer (30 Tage).' { param($r)
+        if ($r.Art -eq 'Anfrage') { "$($r.Typ): $($r.Id) $($r.Version)$(if ($r.Name -and $r.Name -ne $r.Id) { " ($($r.Name))" })$(if ($r.VonVersion) { "`nInstalliert: $($r.VonVersion)" })`nStatus: $($r.Gilt)`nWartende Computer: $($r.Computer)$(if ($r.Link) { "`nLink: $($r.Link)" })" }
+        else { "Freigabe $($r.Typ): $($r.Id) $($r.Version)`nStatus: $($r.Gilt)`nFür: $($r.Bereich)$(if ($r.Name) { "`n$($r.Name)" })`nEingetragen: $($r.At) von $($r.By)$(if ($r.Link) { "`nLink: $($r.Link)" })" } }
+}
+function Show-WindowsVersionGrid {
+    Show-ActionGrid 'Windows-Version je Computer' { @(Get-DUWindowsVersionStatus -ConfigPath $ui.TxtConfig.Text) } @('Computer', 'Version=Windows-Version', 'Ziel=Zielversion', 'Status', 'Build', 'OS=Betriebssystem', 'Lauf=letzter Lauf') @(
+        @{ Label = 'Microsoft-Versionsinfo (Supportende)'; Icon = 0xE897; NoMenu = $true; Act = { param($s) Start-Process 'https://learn.microsoft.com/windows/release-health/windows11-release-information' } }
+    ) 'Stand aus dem letzten Lauf je Computer (Worker ab 3.6.0, 60 Tage). Zielversion = vom Toolkit gesetzte Richtlinie TargetReleaseVersion: gleich der aktuellen Version = Version wird gehalten; höher = Funktionsupdate ist freigegeben und wird beim nächsten Lauf installiert. Supportende der Versionen: Knopf oben.'
+}
+$ui.MnuApprovals.Add_Click({ try { Show-ApprovalGrid } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 # ------------------------------ Inaktive Konten, Freigaben, Monatsbericht (v4.8) ------------------------------
 function Start-InactiveCheck([switch]$DisabledByTool) {
     $p = @{ ConfigPath = $ui.TxtConfig.Text }; if ($DisabledByTool) { $p.DisabledByTool = $true }
@@ -4306,7 +4411,7 @@ $ui.MnuAbout.Add_Click({ try {
 $ui.MnuMenuMap.Add_Click({ try {
     $rows = @(
         [pscustomobject]@{ Menü = 'Computer'; Aufgaben = 'Rechner hinzufügen, Erreichbarkeit, Neustart/Herunterfahren, Aufwecken, Systemdetails'; Ordner = 'Neustart\, Dokumentation\' }
-        [pscustomobject]@{ Menü = 'Updates und Software'; Aufgaben = 'Offene Updates nach Dringlichkeit (KEV/EPSS), Verlauf, sperren/deinstallieren, Software, Treiber/BIOS'; Ordner = 'Updates\, Software\, Geraete-Hygiene\Treiber-BIOS.cmd' }
+        [pscustomobject]@{ Menü = 'Updates und Software'; Aufgaben = 'Offene Updates nach Dringlichkeit (KEV/EPSS), Freigaben (Funktionsupdates, Hauptversionen), Verlauf, sperren/deinstallieren, Software, Treiber/BIOS'; Ordner = 'Updates\, Software\, Geraete-Hygiene\Treiber-BIOS.cmd' }
         [pscustomobject]@{ Menü = 'Benutzer'; Aufgaben = 'Benutzer und Gruppen, löschen, inaktive Konten, persönliche Laufwerke, Ordnerumleitung'; Ordner = 'Benutzer\' }
         [pscustomobject]@{ Menü = 'Richtlinien'; Aufgaben = 'GPOs, Kennwort, Laufwerke, Druckerzuweisungen, Sicherheitsvorlagen, GPO-Sicherungen'; Ordner = 'Richtlinien\' }
         [pscustomobject]@{ Menü = 'Drucker'; Aufgaben = 'Drucker verwalten, Bericht, Druckerhygiene'; Ordner = 'Drucker\' }
@@ -4677,7 +4782,7 @@ $subIcons = @{
     BtnRGpo = 0xE8D7; BtnRRemote = 0xE703; BtnRLocal = 0xE7F4; MnuMgmtIP = 0xE774
     MnuCacheInit = 0xE710; MnuCacheStatus = 0xEDA2; MnuCacheOpen = 0xE838
     MnuKev = 0xE72C; MnuVulnInfo = 0xE946; MnuGmsa = 0xE77B; MnuSign = 0xE8D7; MnuHttps = 0xE72E
-    MnuReadme = 0xE897; MnuAbout = 0xE946; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E; MnuClientCheck = 0xE9D9; MnuClientCheckLast = 0xE81C; MnuWorkerGpo = 0xE7C3
+    MnuReadme = 0xE897; MnuAbout = 0xE946; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuApprovals = 0xE8FB; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E; MnuClientCheck = 0xE9D9; MnuClientCheckLast = 0xE81C; MnuWorkerGpo = 0xE7C3
 }
 try {
     foreach ($top in @($ui.MainMenu.Items)) {

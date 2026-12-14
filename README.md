@@ -1,4 +1,4 @@
-﻿# WinDomain Toolkit – Windows-Domäne aktualisieren, dokumentieren und prüfen
+﻿﻿# WinDomain Toolkit – Windows-Domäne aktualisieren, dokumentieren und prüfen
 
 **WinDomain Toolkit** ist eine kostenlose PowerShell-Sammlung mit grafischer Oberfläche für kleine und mittlere Windows-Domänen (Active Directory). Es verteilt von **einem zentralen Server** aus (Push) oder **standalone direkt auf einem einzelnen Client/Server** Windows-Updates und Third-Party-Software (winget, optional Chocolatey), priorisiert Updates nach Schwachstellen (CVE, CISA KEV, EPSS) und hilft bei der täglichen Verwaltung: Inventar und Netzwerkdokumentation, Netzwerkplan, Gruppenrichtlinien, Kennwortrichtlinie, Laufwerke, Benutzer und Gruppen, Drucker, AD- und Geräte-Hygiene, Windows LAPS, Sicherheitsvorlagen, Zertifikate, Datensicherung und ein monatlicher Sicherheitsbericht.
 
@@ -30,6 +30,7 @@ DomainUpdate\
 │  ├─ Scan-Lokal.cmd / Update-Lokal.cmd  diesen Computer prüfen / aktualisieren (ohne GUI, fragt nach Neustart, Standard: aus)
 │  ├─ Installation-Pruefen.cmd       Prüfen, ob auf Rechnern gerade installiert wird
 │  ├─ Update-Verlauf.cmd             Update-Verlauf eines Rechners anzeigen
+│  ├─ Freigaben.cmd                 Funktionsupdates (z. B. Windows 11 26H2) und neue Hauptversionen genehmigen
 │  ├─ Update-Cache-Leeren.cmd        Reparatur: Windows-Update-Cache leeren
 │  ├─ Ring-Ausfuehren.cmd            Update-Ring (Pilot/Breite/Server) jetzt ausführen
 │  └─ Cache-Einrichten.cmd           Zentralen Download-Cache auf dem Server einrichten
@@ -283,6 +284,7 @@ Im Tab ② filtern („P1 + P2“) oder mit **Nur P1 + P2** anhaken. Report und 
 | Funktion | GUI | PowerShell / CMD |
 |---|---|---|
 | Update/Paket zentral sperren (wird nirgends mehr installiert, auch nicht vom geplanten Worker nach erneutem Verteilen) | Tab ② „Markierte sperren“, Verlauf-Tab, Menü *Updates und Software* | `Block-DUUpdate -Id KB5034441 -Reason '…'`, `Unblock-DUUpdate`, `Get-DUBlockedUpdate`. Gespeichert in `Config\Blocked.json` |
+| Windows-Funktionsupdates (z. B. Windows 11 26H2) und neue Hauptversionen von winget-Paketen genehmigen, zurückstellen oder sperren, auch nur für einen Ring oder einzelne PCs | Menü *Updates und Software › Freigaben* | `Set-DUApproval -Type FeatureUpdate -Version 26H2 -Status Genehmigt -Ring Pilot`, `Get-DUApproval`, `Get-DUApprovalRequest`, `Updates\Freigaben.cmd`. Gespeichert in `Config\Approvals.json` (siehe *Neu in v5.1.0*) |
 | Update deinstallieren (wusa, ersatzweise DISM, ohne Neustart; optional gleich sperren) | Verlauf-Tab „Markiertes deinstallieren“, Menü *Updates und Software* | `Uninstall-DUUpdate -ComputerName PC1 -KB KB5048667 -AlsoBlock` |
 | Update-Verlauf je Computer (Windows Update + von DomainUpdate installierte Pakete) | Verlauf-Tab | `Get-DUUpdateHistory -ComputerName PC1`, `Updates\Update-Verlauf.cmd` |
 | Reparatur: Update-Cache leeren (Dienste stoppen, SoftwareDistribution + catroot2 umbenennen) | Menü *Updates und Software* | `Reset-DUUpdateCache -ComputerName PC1`, `Updates\Update-Cache-Leeren.cmd` |
@@ -573,6 +575,37 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 **Lokales Admin-Konto WS_Admin**: Empfohlen ist **Windows LAPS** (Menü *Sicherheit → WS_Admin per Windows LAPS einrichten* bzw. `LAPS-Einrichten.cmd`). Das Tool erweitert auf Wunsch einmalig das AD-Schema (nicht rückgängig zu machen, Schema-Admins), gibt den Computern der gewählten OUs das Recht, ihr Kennwort ins AD zu schreiben, und legt die GPO *DomainUpdate - LAPS* an (Sicherung im AD verschlüsselt, Wechsel alle 30 Tage, 16 Zeichen, nach Benutzung neu setzen und abmelden). Auf Windows 11 24H2 und Server 2025 legt Windows das Konto **WS_Admin selbst an** und verwaltet es (automatische Kontoverwaltung). Kennwort anzeigen bzw. sofort neu setzen: *LAPS: Stand / Kennwort anzeigen* – Kennwörter werden nie protokolliert. Ohne LAPS gibt es als Notlösung *lokales Konto WS_Admin anlegen* (eigenes Zufallskennwort je Gerät, nur einmal angezeigt, nicht gespeichert).
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
+
+## Neu in v5.1.0: Funktionsupdates und große Versionssprünge genehmigen
+
+Windows-Funktionsupdates wie **Windows 11, Version 26H2** und **neue Hauptversionen** von Programmen (z. B. 7-Zip 24 auf 25, Notepad++ 8 auf 9) werden nur noch nach Freigabe installiert. Bisher wurden Funktionsupdates über den Titelfilter komplett ausgefiltert und große winget-Sprünge ohne Rückfrage installiert.
+
+**Freigabeliste** (Menü *Updates und Software › Freigaben …*, `Updates\Freigaben.cmd`, `Set-DUApproval`): Jeder Eintrag hat einen Status.
+
+| Status | Wirkung |
+|---|---|
+| Genehmigt | wird beim nächsten Lauf installiert, optional erst *ab* einem Datum |
+| Zurückgestellt | wartet bis zu einem Datum und gilt danach automatisch als genehmigt (ohne Datum: bis Sie genehmigen) |
+| Gesperrt | wird nie installiert, hat Vorrang vor jeder Genehmigung |
+
+Jede Freigabe gilt für alle Computer, für bestimmte **Ringe** (z. B. erst *Pilot*, eine Woche später alle) oder für einzelne Computer. Beispiele:
+
+```powershell
+Set-DUApproval -Type FeatureUpdate -Version 26H2 -Status Genehmigt -Ring Pilot
+Set-DUApproval -Type FeatureUpdate -Version 26H2 -Status Zurückgestellt -From 15.01.2027
+Set-DUApproval -Type Winget -Id 7zip.7zip -Version 25 -Status Genehmigt
+Set-DUApproval -Type Winget -Id 'Adobe.Acrobat*' -Version * -Status Gesperrt -Reason 'Fachverfahren testen'
+```
+
+**Windows-Funktionsupdates (Zielversion):** Der Worker (ab 3.6.0) setzt auf jeder Arbeitsstation die Microsoft-Richtlinie *Zielversion für Funktionsupdates auswählen* (`TargetReleaseVersion`, `ProductVersion`, `TargetReleaseVersionInfo` unter `HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate`, siehe [Microsoft Learn](https://learn.microsoft.com/windows/client-management/mdm/policy-csp-update#targetreleaseversion)). Ohne Freigabe ist das die aktuelle Version des PCs: Er bleibt darauf, auch wenn Windows Update im Hintergrund selbst sucht. Mit Freigabe wird die Zielversion auf die freigegebene Version angehoben, danach bietet Windows Update das Funktionsupdate an und der Worker installiert es im selben Lauf (Neustart gemäß Laufeinstellung). Nie zurück: eine niedrigere freigegebene Version wird ignoriert. Server sind nicht betroffen. Abschalten mit `FeatureUpdates.Manage = $false`; dann setzt das Tool keine Richtlinie, installiert Funktionsupdates aber trotzdem nur mit Freigabe.
+
+Weil die Zielversion die neue Version zurückhält, erscheint sie meist nicht als Anfrage. Tragen Sie sie im Fenster *Freigaben* mit **Genehmigen …** (ohne markierte Zeile) selbst ein; Vorschläge für das Versionsfeld werden angezeigt. Für 25H2-Rechner kommt 26H2 als kleines Aktivierungspaket ([KB5121794](https://support.microsoft.com/help/5121794)), ältere Versionen brauchen das volle Upgrade (mehrere GB, der Server-Cache hilft). Versionen und Supportende: [Windows 11 release information](https://learn.microsoft.com/windows/release-health/windows11-release-information) (Knopf *Microsoft-Versionsinfo*). Wichtig: Eine gehaltene Version bekommt nach dem Supportende keine Sicherheitsupdates mehr.
+
+**Windows-Version je Computer** (Knopf im Fenster, `Get-DUWindowsVersionStatus`): aktuelle Version, Zielversion und Status („Version wird gehalten“ bzw. „Upgrade auf … freigegeben“) aus dem letzten Lauf.
+
+**winget-Hauptversionen:** Steigt die erste Zahl der Version (24.09 auf 25.01), steht das Paket mit „Freigabe nötig: Hauptversion 24 -> 25“ im Ergebnis und als Anfrage im Fenster *Freigaben*. Ausgenommen sind Programme, die ständig die Hauptversion wechseln (`Winget.MajorUpgradeExemptIds`: Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Thunderbird, VC-Redist, .NET, Windows App Runtime). Ganz abschalten: `Winget.MajorUpgradeApproval = $false`.
+
+**Bestehende Installationen:** Ihre Konfiguration bleibt unverändert, die neuen Einstellungen `FeatureUpdates`, `Winget.MajorUpgradeApproval` und `Winget.MajorUpgradeExemptIds` gelten mit ihren Standardwerten. `Config\Approvals.json` entsteht beim ersten Eintrag; vor jeder Änderung wird sie nach `Config\Backup\` gesichert. Geplante Worker (per GPO oder *Worker verteilen*) erhalten die Freigaben erst nach erneutem Verteilen bzw. Veröffentlichen; Push-Läufe und Ringe immer sofort. Eine Zielversion, die über eine eigene Gruppenrichtlinie gesetzt ist, überschreibt die des Tools beim nächsten `gpupdate` (Hinweis im `worker.log`).
 
 ## Korrektur v5.0.5: ZIP-Pakete als SYSTEM, Server-Cache auf deutschem Windows
 

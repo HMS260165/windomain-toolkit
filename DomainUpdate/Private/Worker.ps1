@@ -15,8 +15,8 @@ param(
     [switch]$Scheduled
 )
 
-# DU-WORKER-VERSION: 3.5.1
-$WorkerVersion = '3.5.1'
+# DU-WORKER-VERSION: 3.6.0
+$WorkerVersion = '3.6.0'
 
 $ErrorActionPreference = 'Stop'
 $suffix     = if ($Scheduled) { '-scheduled' } else { '' }
@@ -160,6 +160,104 @@ function Install-WWingetFromCache([string]$Id, [string]$Version) {
     finally { Remove-Item $file -Force -ErrorAction SilentlyContinue }
 }
 
+# ---------------------------------------------------------------------------
+# Freigaben (ab Worker 3.6.0): Windows-Funktionsupdates und große Versionssprünge bei winget
+# $script:Approvals kommt aus dem Job: @{ Type = 'FeatureUpdate'|'Winget'; Id; Version; Status = 'Approved'|'Deferred'|'Blocked'; From = 'yyyy-MM-dd'; Computers = @() }
+# ---------------------------------------------------------------------------
+$script:Approvals = @()
+
+function ConvertTo-WFeatureNumber([string]$V) {
+    # '26H2' -> 2602, '25H1' -> 2501 (zum Vergleichen)
+    if ($V -match '^(\d{2})H(\d)$') { [int]$Matches[1] * 100 + [int]$Matches[2] } else { 0 }
+}
+
+function Test-WApproval {
+    # Liefert @{ State = 'Approved'|'Deferred'|'Blocked'|'None'; Until = 'yyyy-MM-dd' }
+    param([string]$Type, [string]$Id, [string]$Version, [datetime]$Now = (Get-Date))
+    $today = $Now.Date
+    $hits = @($script:Approvals | Where-Object {
+            $_ -and [string]$_.Type -eq $Type -and $Id -like [string]$_.Id -and
+            (-not [string]$_.Version -or [string]$_.Version -eq '*' -or [string]$_.Version -eq $Version) -and
+            (-not @($_.Computers | Where-Object { $_ }) -or @($_.Computers) -contains $env:COMPUTERNAME) })
+    if (-not $hits) { return @{ State = 'None'; Until = '' } }
+    if (@($hits | Where-Object { $_.Status -eq 'Blocked' })) { return @{ State = 'Blocked'; Until = '' } }
+    $wait = @()
+    foreach ($h in $hits) {
+        $from = $null; if ([string]$h.From) { try { $from = [datetime]::ParseExact([string]$h.From, 'yyyy-MM-dd', $null) } catch { } }
+        if ($h.Status -in 'Approved', 'Deferred' -and (-not $from -or $from -le $today)) {
+            if ($h.Status -eq 'Approved' -or $from) { return @{ State = 'Approved'; Until = '' } }
+        }
+        if ($from) { $wait += $from }
+    }
+    $u = @($wait | Sort-Object)[0]
+    @{ State = 'Deferred'; Until = $(if ($u) { $u.ToString('yyyy-MM-dd') } else { '' }) }
+}
+
+function Get-WFeatureInfo {
+    # Aktuelle Windows-Version des Clients (Arbeitsstationen)
+    $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+    $build = 0; try { $build = [int]$cv.CurrentBuildNumber } catch { }
+    $pt = 1; try { $pt = [int](Get-CimInstance Win32_OperatingSystem -ErrorAction Stop).ProductType } catch { }
+    [ordered]@{
+        Product   = if ($build -ge 22000) { 'Windows 11' } else { 'Windows 10' }
+        Current   = [string]$cv.DisplayVersion
+        Build     = $build
+        IsClient  = ($pt -eq 1)
+    }
+}
+
+function Set-WFeatureTarget {
+    # Setzt die Microsoft-Richtlinie "Zielversion für Funktionsupdates" (TargetReleaseVersion):
+    # ohne Freigabe = aktuelle Version halten, mit Freigabe = freigegebene (höchste) Version.
+    # Rückgabe: Text für Log/Ergebnis
+    param($Cfg, [bool]$ScanOnly)
+    $fi = Get-WFeatureInfo
+    $script:FeatureInfo = $fi
+    if (-not $fi.IsClient) { return 'Server: keine Funktionsupdates über Windows Update' }
+    if (-not $fi.Current) { return 'aktuelle Windows-Version unbekannt' }
+    $prod = $fi.Product; $target = $fi.Current
+    $cands = @($script:Approvals | Where-Object { $_ -and $_.Type -eq 'FeatureUpdate' -and [string]$_.Version -match '^\d{2}H\d$' } |
+        ForEach-Object { [pscustomobject]@{ Id = [string]$_.Id; Version = ([string]$_.Version).ToUpper() } } | Sort-Object Id, Version -Unique)
+    $best = $null
+    foreach ($c in $cands) {
+        $p = if ($c.Id -like 'Windows 1*' -and $c.Id -notmatch '\*') { $c.Id } else { $prod }
+        if ($p -eq 'Windows 10' -and $prod -eq 'Windows 11') { continue }          # kein Rückschritt auf Windows 10
+        $st = Test-WApproval 'FeatureUpdate' $p $c.Version
+        if ($st.State -ne 'Approved') { continue }
+        $n = (ConvertTo-WFeatureNumber $c.Version) + $(if ($p -eq 'Windows 11') { 100000 } else { 0 })
+        $curN = (ConvertTo-WFeatureNumber $fi.Current) + $(if ($prod -eq 'Windows 11') { 100000 } else { 0 })
+        if ($n -le $curN) { continue }                                              # nie zurück
+        if (-not $best -or $n -gt $best.N) { $best = @{ N = $n; Product = $p; Version = $c.Version } }
+    }
+    if ($best) { $prod = $best.Product; $target = $best.Version }
+    $script:FeatureTarget = "$prod $target"
+    if (-not $Cfg -or $Cfg.Manage -eq $false) { return "Zielversion wird nicht verwaltet (FeatureUpdates.Manage = `$false), freigegeben: $prod $target" }
+    $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+    $old = Get-ItemProperty $key -ErrorAction SilentlyContinue
+    $mark = Join-Path $WorkDir 'feature-target.txt'
+    $last = if (Test-Path $mark) { (Get-Content $mark -Raw -ErrorAction SilentlyContinue).Trim() } else { '' }
+    $oldText = if ($old -and $old.TargetReleaseVersion -eq 1) { "$($old.ProductVersion) $($old.TargetReleaseVersionInfo)" } else { '' }
+    if ($oldText -and $last -and $oldText -ne $last -and $oldText -ne "$prod $target") {
+        Write-WLog "Zielversion war '$oldText' (nicht von DomainUpdate gesetzt, evtl. Gruppenrichtlinie). Eine GPO setzt ihren Wert beim nächsten gpupdate wieder." 'WARN'
+    }
+    if ($oldText -eq "$prod $target") { Set-Content -Path $mark -Value "$prod $target" -Encoding ASCII; return "Zielversion $prod $target (unverändert)" }
+    try {
+        if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+        New-ItemProperty -Path $key -Name 'TargetReleaseVersion' -Value 1 -PropertyType DWord -Force | Out-Null
+        New-ItemProperty -Path $key -Name 'ProductVersion' -Value $prod -PropertyType String -Force | Out-Null
+        New-ItemProperty -Path $key -Name 'TargetReleaseVersionInfo' -Value $target -PropertyType String -Force | Out-Null
+        Set-Content -Path $mark -Value "$prod $target" -Encoding ASCII
+        Write-WLog "Zielversion gesetzt: $prod $target (vorher: $(if ($oldText) { $oldText } else { 'keine' }))"
+        "Zielversion $prod $target gesetzt"
+    }
+    catch { Write-WLog "Zielversion konnte nicht gesetzt werden: $($_.Exception.Message)" 'WARN'; "Zielversion nicht gesetzt: $($_.Exception.Message)" }
+}
+
+function Get-WMajor([string]$V) {
+    if ($V -match '^\s*[<>]') { return $null }   # winget zeigt '< 1.2' bei unbekannter Version
+    if ($V -match '^\D{0,2}(\d+)') { [int64]$Matches[1] } else { $null }
+}
+
 function Invoke-WindowsUpdatePhase {
     param($Cfg, [bool]$ScanOnly, $Sel)
 
@@ -197,12 +295,27 @@ function Invoke-WindowsUpdatePhase {
             $cats = @($u.Categories | ForEach-Object { $_.Name })
             $cves = @($u.CveIDs | ForEach-Object { $_ })
 
-            $skipReason = $null
-            if ($Cfg.ExcludeKB -and ($kbs | Where-Object { $Cfg.ExcludeKB -contains $_ })) { $skipReason = 'ExcludeKB' }
+            $skipReason = $null; $note = ''
+            # Funktionsupdate (z. B. "Feature update to Windows 11, version 26H2" / "Funktionsupdate für Windows 11, Version 26H2")
+            $isFeature = ($u.Title -match '(?i)feature update|funktionsupdate') -or ($cats -contains 'Upgrades')
+            if ($isFeature) {
+                $fv = if ($u.Title -match '(?i)\b(\d{2}H\d)\b') { $Matches[1].ToUpper() } else { '' }
+                $fp = if ($u.Title -match 'Windows 1[01]') { $Matches[0] } elseif ($script:FeatureInfo) { $script:FeatureInfo.Product } else { 'Windows 11' }
+                $st = Test-WApproval 'FeatureUpdate' $fp $fv
+                $picked = $Sel -and (@($Sel.WindowsUpdate) -contains $u.Title)
+                if ($Cfg.ExcludeKB -and ($kbs | Where-Object { $Cfg.ExcludeKB -contains $_ })) { $skipReason = 'ExcludeKB' }
+                elseif ($st.State -eq 'Blocked') { $skipReason = 'FeatureBlocked'; $note = "Gesperrt: $fp $fv" }
+                elseif ($st.State -eq 'Approved' -or $picked) { $note = if ($picked -and $st.State -ne 'Approved') { "einmalig ausgewählt: $fp $fv" } else { "genehmigt: $fp $fv" } }
+                elseif ($st.State -eq 'Deferred') { $skipReason = 'FeatureDeferred'; $note = "Zurückgestellt$(if ($st.Until) { " bis $($st.Until)" }): $fp $fv" }
+                else { $skipReason = 'FeatureNotApproved'; $note = "Freigabe nötig: $fp $fv" }
+                if ($note) { Write-WLog "WU: Funktionsupdate $($u.Title) -> $note" }
+            }
+            elseif ($Cfg.ExcludeKB -and ($kbs | Where-Object { $Cfg.ExcludeKB -contains $_ })) { $skipReason = 'ExcludeKB' }
             elseif ($Cfg.ExcludeTitlePattern | Where-Object { $u.Title -like $_ }) { $skipReason = 'ExcludeTitlePattern' }
             elseif ($Cfg.IncludeCategories -and -not ($cats | Where-Object { $Cfg.IncludeCategories -contains $_ })) { $skipReason = 'Category' }
             elseif ($u.InstallationBehavior.CanRequestUserInput) { $skipReason = 'Interactive' }
             elseif ($Sel -and -not (@($Sel.WindowsUpdate) -contains $u.Title)) { $skipReason = 'NotSelected' }
+            if ($isFeature -and -not $skipReason -and $Sel -and -not (@($Sel.WindowsUpdate) -contains $u.Title)) { $skipReason = 'NotSelected' }
 
             $entry = [ordered]@{
                 Title       = $u.Title
@@ -214,7 +327,7 @@ function Invoke-WindowsUpdatePhase {
                 Files       = if ($skipReason) { @() } else { @(Get-WUpdateUrls $u) }
                 Source      = ''
                 Action      = if ($skipReason) { "Skipped:$skipReason" } elseif ($ScanOnly) { 'Available' } else { 'Pending' }
-                Result      = ''
+                Result      = if ($skipReason -like 'Feature*') { $note } else { '' }
             }
             $list += $entry
             if (-not $skipReason) {
@@ -598,10 +711,24 @@ function Invoke-WingetPhase {
             $skip = $Cfg.ExcludeIds | Where-Object { $p.Id -like $_ }
             if ($Cfg.IncludeIds -and -not ($Cfg.IncludeIds | Where-Object { $p.Id -like $_ })) { $skip = 'NotIncluded' }
             if ($Sel -and -not (@($Sel.Winget) -contains $p.Id)) { $skip = 'NotSelected' }
+            # Großer Versionssprung (neue Hauptversion) nur mit Freigabe
+            $note = ''
+            if (-not $skip -and $Cfg.MajorUpgradeApproval) {
+                $m1 = Get-WMajor $p.Version; $m2 = Get-WMajor $p.Available
+                if ($null -ne $m1 -and $null -ne $m2 -and $m2 -gt $m1 -and -not ($Cfg.MajorUpgradeExemptIds | Where-Object { $_ -and $p.Id -like $_ })) {
+                    $st = Test-WApproval 'Winget' $p.Id "$m2"
+                    $picked = $Sel -and (@($Sel.Winget) -contains $p.Id)
+                    if ($st.State -eq 'Blocked') { $skip = 'MajorBlocked'; $note = "Gesperrt: Hauptversion $m1 -> $m2" }
+                    elseif ($st.State -eq 'Approved' -or $picked) { Write-WLog "winget: $($p.Id) Hauptversion $m1 -> $m2 $(if ($st.State -eq 'Approved') { 'genehmigt' } else { 'einmalig ausgewählt' })" }
+                    elseif ($st.State -eq 'Deferred') { $skip = 'MajorDeferred'; $note = "Zurückgestellt$(if ($st.Until) { " bis $($st.Until)" }): Hauptversion $m1 -> $m2" }
+                    else { $skip = 'MajorNotApproved'; $note = "Freigabe nötig: Hauptversion $m1 -> $m2" }
+                    if ($note) { Write-WLog "winget: $($p.Id) $($p.Version) -> $($p.Available): $note" }
+                }
+            }
             $entry = [ordered]@{
                 Name = $p.Name; Id = $p.Id; Version = $p.Version; Available = $p.Available
                 Action = if ($skip) { 'Skipped' } elseif ($ScanOnly) { 'Available' } else { 'Upgrade' }
-                Result = ''; Source = ''
+                Result = $note; Source = ''
             }
             if (-not $skip) { $out.Found++ }
             if (-not $skip -and -not $ScanOnly) {
@@ -732,6 +859,8 @@ $result = [ordered]@{
     OS             = $null
     OSBuild        = $null
     LoggedOnUser   = $null
+    WindowsVersion = $null
+    FeatureTarget  = $null
     WindowsUpdate  = $null
     Winget         = $null
     Chocolatey     = $null
@@ -782,6 +911,14 @@ try {
         if (Test-Path -LiteralPath $job.Cache.Share) { $script:CacheShare = [string]$job.Cache.Share; Write-WLog "Server-Cache: $($script:CacheShare)" }
         else { Write-WLog "Server-Cache $($job.Cache.Share) nicht erreichbar, lade alles selbst." 'WARN' }
     }
+    # Freigaben und Zielversion für Funktionsupdates
+    $script:Approvals = @($job.Approvals | Where-Object { $_ })
+    try {
+        $ft = Set-WFeatureTarget -Cfg $job.FeatureUpdates -ScanOnly $scanOnly
+        $result.WindowsVersion = if ($script:FeatureInfo) { "$($script:FeatureInfo.Product) $($script:FeatureInfo.Current)".Trim() } else { '' }
+        $result.FeatureTarget = [string]$script:FeatureTarget
+        Write-WLog "Windows-Version: $($result.WindowsVersion) | $ft"
+    } catch { Write-WLog "Zielversion: $($_.Exception.Message)" 'WARN' }
     if ($job.WindowsUpdate.Enabled) { $result.WindowsUpdate = Invoke-WindowsUpdatePhase -Cfg $job.WindowsUpdate -ScanOnly $scanOnly -Sel $sel }
     if ($job.Winget.Enabled)        { Set-WStatus 0 'winget: Suche …' }
     if ($job.Winget.Enabled)        { $result.Winget        = Invoke-WingetPhase        -Cfg $job.Winget        -ScanOnly $scanOnly -Sel $sel }
