@@ -8,6 +8,7 @@ Grundsätze: Jede Änderung zeigt vorher eine Vorschau, fragt nach (Standard: Ne
 - **Konfiguration:** beim ersten Start wird aus `DomainUpdate\Config\DomainUpdate.config.default.psd1` die eigene `DomainUpdate.config.psd1` erzeugt. Alle Namen, Domänen und IP-Adressen in dieser Anleitung (z. B. `contoso.local`, `SERVER01`, `PC01`, `192.168.1.x`) sind Beispiele.
 - **Technischer Name:** Modul, Ordner, Funktionen (`*-DU*`), geplante Aufgaben und GPOs heißen aus Kompatibilitätsgründen weiterhin `DomainUpdate`. Bestehende Installationen laufen nach einem Update unverändert weiter.
 - **Getestet** für Windows 11 und Windows Server 2025 mit Windows PowerShell 5.1. Benutzung auf eigene Verantwortung – bitte zuerst in einer Testumgebung ausprobieren.
+- **Broschüre:** [Produktbroschüre als PDF](docs/WinDomain-Toolkit-Broschuere.pdf) (4 Seiten A4, zum Ausdrucken oder Weitergeben)
 
 ## Autor und Lizenz
 
