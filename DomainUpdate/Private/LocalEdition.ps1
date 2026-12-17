@@ -59,8 +59,10 @@ function Test-DULocalBaseline {
                Registrierung (Richtlinien-Zweige) statt aus Gruppenrichtlinien. Mit Begründung und Herstellerlink.
     .EXAMPLE   Test-DULocalBaseline -Product Edge | Format-Table Einstellung, Status, Ist, Soll
     #>
-    [CmdletBinding()] param([ValidateSet('Defender', 'Office', 'Edge', 'Chrome')][string[]]$Product, [ValidateSet('Basis', 'Empfohlen', 'Streng')][string]$Level = 'Empfohlen', [scriptblock]$Reader)
-    $ga = @{ Level = $Level }; if ($Product) { $ga.Product = $Product }
+    [CmdletBinding()] param([ValidateSet('Defender', 'Office', 'Edge', 'Chrome')][string[]]$Product, [ValidateSet('Basis', 'Empfohlen', 'Streng')][string]$Level = 'Empfohlen', [scriptblock]$Reader,
+                            [switch]$NoCustom, [string]$ConfigPath, [hashtable]$Config)
+    # eigene Werte (Config\Sicherheitswerte.json, Bereich Lokal) sind der Maßstab statt der Empfehlung
+    $ga = @{ Level = $Level; Area = 'Lokal'; NoCustom = $NoCustom }; if ($Product) { $ga.Product = $Product }; if ($Config) { $ga.Config = $Config } elseif ($ConfigPath) { $ga.ConfigPath = $ConfigPath }
     $bl = @(Get-DUGpoBaseline @ga)
     foreach ($r in @(Compare-DUGpoBaseline -Baseline $bl -Values @(Get-DULocalRegistryValue -Baseline $bl -Reader $Reader))) { $r.GPO = $(if ($r.Status -eq 'fehlt') { '' } else { 'lokal' }); $r }
 }
@@ -81,31 +83,36 @@ function Set-DULocalBaseline {
                bei Microsoft 365 Apps auch HKCU) - das lokale Gegenstück zu Set-DUGpoBaseline. Vorher werden die alten Werte gesichert
                (Cache\AdBackup\<Zeit>\Lokal_Vorlage_<Produkt>.json, rückgängig mit Restore-DULocalBaseline).
     .EXAMPLE   Set-DULocalBaseline -Product Edge -Level Empfohlen -WhatIf
+    .EXAMPLE   Set-DULocalBaseline -Product Defender -Id DEF31 -Values @{ DEF31 = 30 }   # eigener Wert, wird gemerkt (Config\Sicherheitswerte.json)
+    .NOTES     Eigene Werte (-Values) werden gespeichert und sind danach Maßstab für Prüfung und erneutes Setzen (-NoSave = nur dieses Mal).
+               -Force schreibt auch Einstellungen, die schon passen.
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     param([Parameter(Mandatory)][ValidateSet('Defender', 'Office', 'Edge', 'Chrome')][string]$Product, [ValidateSet('Basis', 'Empfohlen', 'Streng')][string]$Level = 'Empfohlen',
-          [string[]]$Id, [switch]$OnlyMissing, [hashtable]$Values, [string]$ConfigPath, [hashtable]$Config)
-    $ga = @{ Product = $Product; Level = $Level }; if ($Id) { $ga.Id = $Id }
+          [string[]]$Id, [switch]$OnlyMissing, [hashtable]$Values, [switch]$Force, [switch]$NoSave, [string]$ConfigPath, [hashtable]$Config)
+    $cfg = Get-DUConfigOrDefault $Config $ConfigPath
+    $ga = @{ Product = $Product; Level = $Level; Area = 'Lokal'; Config = $cfg }; if ($Id) { $ga.Id = $Id }
     $base = @(Get-DUGpoBaseline @ga)
-    if ($Values) { foreach ($b in $base) { if ($Values.ContainsKey([string]$b.Id)) { $nv = $Values[[string]$b.Id]; $err = Test-DUGpoValueInput -Type $b.Type -Value $nv; if ($err) { throw "$($b.Name): $err" }; $b.Soll = $nv } } }
+    if ($Values) { foreach ($b in $base) { if ($Values.ContainsKey([string]$b.Id)) { $nv = ([string]$Values[[string]$b.Id]).Trim(); $err = Test-DUGpoValueInput -Type $b.Type -Value $nv; if ($err) { throw "$($b.Name): $err" }; $b.Soll = $nv } } }
     $cmp = @(Compare-DUGpoBaseline -Baseline $base -Values @(Get-DULocalRegistryValue -Baseline $base))
-    $todo = @($cmp | Where-Object { -not $OnlyMissing -or $_.Status -eq 'fehlt' } | Where-Object { $_.Status -ne 'OK' })
+    $todo = @($cmp | Where-Object { -not $OnlyMissing -or $_.Status -eq 'fehlt' } | Where-Object { $Force -or $_.Status -ne 'OK' })
     $label = $script:DUGpoProducts[$Product].Label
     $hint = @(Get-DULocalBaselineHint -Product $Product)
-    if (-not $todo) { Write-DULog "$($label): alle gewählten Einstellungen sind auf diesem Computer bereits gesetzt." 'OK'; return [pscustomobject]@{ Count = 0; Preview = @(); Backup = $null; Hint = $hint } }
-    $preview = @($todo | ForEach-Object { "$($_.Einstellung): $($_.Ist) -> $($_.Soll)" })
+    $save = { if ($Values -and -not $NoSave -and -not $WhatIfPreference) { $own = @{}; foreach ($b in $base) { if ($Values.ContainsKey([string]$b.Id)) { $own[[string]$b.Id] = [string]$b.Soll } }; $null = Update-DUOwnBaselineValues -Area Lokal -Values $own -Config $cfg } }
+    if (-not $todo) { & $save; Write-DULog "$($label): alle gewählten Einstellungen sind auf diesem Computer bereits gesetzt." 'OK'; return [pscustomobject]@{ Count = 0; Preview = @(); Backup = $null; Hint = $hint } }
+    $preview = @($todo | ForEach-Object { "$($_.Einstellung): $($_.Ist) -> $($_.Soll)$(if ($_.Quelle -eq 'eigener Wert') { ' (eigener Wert)' })$(if ($_.Status -eq 'OK') { ' (erneut)' })" })
     Write-DULog "Vorlage $label ($Level) lokal: $($preview -join '; ')"
     if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "$($todo.Count) Einstellung(en) $label in der Registrierung setzen")) { return [pscustomobject]@{ Count = $todo.Count; Preview = $preview; Backup = $null; Hint = $hint } }
     # Sicherung der alten Werte (auch "nicht vorhanden", damit Rückgängig sie wieder entfernt)
     $before = @(foreach ($t in $todo) {
-        $kv = Split-DURegName $t.Schluessel; $p = ConvertTo-DUPsRegPath $kv[0]; $old = $null; $had = $false
+        $kv = if ($t.RegKey) { @($t.RegKey, $t.RegName) } else { Split-DURegName $t.Schluessel }; $p = ConvertTo-DUPsRegPath $kv[0]; $old = $null; $had = $false
         try { $old = (Get-ItemProperty -LiteralPath $p -Name $kv[1] -ErrorAction Stop).($kv[1]); $had = $true } catch { }
         [pscustomobject]@{ Key = $kv[0]; ValueName = $kv[1]; Type = $t.Typ; Existed = $had; Data = $old } })
-    $cfg = Get-DUConfigOrDefault $Config $ConfigPath
+    & $save
     $bk = Save-DUAdSnapshot -Name "Lokal_Vorlage_$Product" -Object $before -Config $cfg
     $n = 0
     foreach ($t in $todo) {
-        $kv = Split-DURegName $t.Schluessel; $p = ConvertTo-DUPsRegPath $kv[0]
+        $kv = if ($t.RegKey) { @($t.RegKey, $t.RegName) } else { Split-DURegName $t.Schluessel }; $p = ConvertTo-DUPsRegPath $kv[0]
         $v = if ($t.Typ -eq 'DWord') { [int64]$t.Soll } else { [string]$t.Soll }
         try {
             if (-not (Test-Path -LiteralPath $p)) { New-Item -Path $p -Force | Out-Null }
@@ -200,7 +207,8 @@ function Test-DULocalPasswordPolicy {
     .EXAMPLE   Test-DULocalPasswordPolicy -Profile BSI | Format-Table Einstellung, Ist, Empfehlung, Bewertung -Wrap
     #>
     [CmdletBinding()] param([ValidateSet('Microsoft', 'BSI', 'Eigene')][string]$Profile = 'Microsoft', [hashtable]$Values, [object]$Policy, [object[]]$Users)
-    if ($Values) { $Profile = 'Eigene' } elseif ($Profile -eq 'Eigene') { throw 'Für -Profile Eigene bitte -Values angeben (z. B. @{ MinLength = 12; LockoutThreshold = 10 }).' }
+    if (-not $Values -and $Profile -eq 'Eigene') { $sv = Get-DUPasswordSaved -Area LokalKennwort; if ($sv -and $sv.Werte.Count) { $Values = $sv.Werte } }
+    if ($Values) { $Profile = 'Eigene' } elseif ($Profile -eq 'Eigene') { throw 'Noch keine eigenen Werte gespeichert: bitte -Values angeben (z. B. @{ MinLength = 12; LockoutThreshold = 10 }).' }
     if (-not $Policy) { $Policy = Get-DULocalPasswordPolicy }
     Test-DUPasswordPolicyValues $Policy $(if ($Values) { Get-DUPasswordCustomBaseline $Values } else { Get-DUPasswordBaseline $Profile })
     if ($null -eq $Users) { $Users = @(try { Get-LocalUser -ErrorAction Stop } catch { }) }
@@ -236,15 +244,17 @@ function Set-DULocalPasswordPolicy {
     $relax = ($v.ContainsKey('MinLength') -and [int]$v.MinLength -gt 14)
     $preview = if ($r.Changes) { ($r.Changes | ForEach-Object { "$($_.Key): $($_.Old) -> $($_.New)" }) -join '; ' } else { 'keine Änderung' }
     Write-DULog "Lokale Kennwortrichtlinie Vorschau: $preview"
-    if (-not $r.Changes) { return [pscustomobject]@{ Changed = $false; Preview = $preview; Backup = $null } }
-    if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "Lokale Kennwortrichtlinie ändern: $preview")) { return [pscustomobject]@{ Changed = $false; Preview = $preview; Backup = $null } }
     $cfg = Get-DUConfigOrDefault $Config $ConfigPath
+    $remember = { Save-DUPasswordSaved -Area LokalKennwort -Profil $(if ($Profile -and -not $Values) { $Profile } else { 'Eigene' }) -Werte $v -Config $cfg }
+    if (-not $r.Changes) { if (-not $WhatIfPreference) { & $remember }; return [pscustomobject]@{ Changed = $false; Preview = $preview; Backup = $null } }
+    if (-not $PSCmdlet.ShouldProcess($env:COMPUTERNAME, "Lokale Kennwortrichtlinie ändern: $preview")) { return [pscustomobject]@{ Changed = $false; Preview = $preview; Backup = $null } }
     $bdir = Join-Path (Join-Path (Get-DUVulnCacheDir $cfg) 'AdBackup') (Get-Date -Format 'yyyyMMdd_HHmmss')
     New-Item -ItemType Directory -Path $bdir -Force | Out-Null
     $bk = Join-Path $bdir 'Lokal_Kennwortrichtlinie.inf'
     [IO.File]::WriteAllText($bk, $text, [Text.Encoding]::Unicode)
     if ($relax) { $sam = 'HKLM:\SYSTEM\CurrentControlSet\Control\SAM'; New-ItemProperty -Path $sam -Name RelaxMinimumPasswordLengthLimits -PropertyType DWord -Value 1 -Force | Out-Null }
     Set-DULocalSecurityInf -Text $r.Text
+    & $remember
     Write-DULog "Lokale Kennwortrichtlinie geändert ($preview), Sicherung $bk" 'OK'
     [pscustomobject]@{ Changed = $true; Preview = $preview; Backup = $bk }
 }

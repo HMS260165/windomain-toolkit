@@ -28,8 +28,8 @@ Lizenz: [MIT](LICENSE). Fehler und Wünsche gern als [Issue](https://github.com/
 | Neustart | jetzt, geplant oder wiederkehrend – wartet immer, bis laufende Installationen fertig sind |
 | Software | installieren, deinstallieren, Inventar; Treiber und BIOS (Dell Command Update) |
 | Gerät prüfen | Sicherheit, Betrieb und Härtung mit Ampel und Herstellerlink (Defender, Firewall, BitLocker, Secure Boot, TPM, Kontosperre, SMBv1, Speicherplatz, Ereignisse …) |
-| Sicherheitsvorlagen | Defender, Microsoft 365 Apps, Edge, Chrome nach Hersteller-Baseline (Basis / Empfohlen / Streng) direkt lokal setzen, rückgängig machbar |
-| Kennwortrichtlinie | lokale Kennwort- und Sperrrichtlinie nach Microsoft-Empfehlung, BSI-Orientierung oder eigenen Werten |
+| Sicherheitsvorlagen | Defender, Microsoft 365 Apps, Edge, Chrome nach Hersteller-Baseline (Basis / Empfohlen / Streng) direkt lokal setzen, rückgängig machbar. Eigene Werte werden gespeichert, bleiben änderbar und lassen sich jederzeit erneut setzen |
+| Kennwortrichtlinie | lokale Kennwort- und Sperrrichtlinie nach Microsoft-Empfehlung, BSI-Orientierung oder eigenen Werten (werden gemerkt und beim nächsten Mal vorbelegt) |
 | Lokale Benutzer | Konten und Administratoren mit Ampel, neues Konto (Standard oder Admin, Startkennwort einmalig angezeigt), deaktivieren/aktivieren, Adminrechte, neues Kennwort. Inaktive Konten werden nur vorgeschlagen; das letzte aktive Administrator-Konto bleibt immer erhalten |
 | Drucker | Drucker, Anschlüsse (WSD-Hinweis), Treiberalter, hängende Aufträge, Warteschlange leeren, unbenutzte Treiber entfernen |
 | Überwachung | Datensicherung (Dateiversionsverlauf, Windows-Sicherung, OneDrive-Ordnersicherung, Veeam Agent, Schattenkopien), ablaufende Zertifikate, Sicherheitsampel, Systemdetails als Bericht |

@@ -3319,6 +3319,10 @@ function Show-GpoBackups {
 }
 
 $script:pwdProfile = 'Microsoft'; $script:pwdCustom = $null
+function Get-PasswordSavedGui {
+    # zuletzt gesetzte Kennwortwerte (Domäne bzw. dieser Computer), $null wenn noch nichts gesetzt
+    try { Get-DUPasswordSaved -Area $(if ($script:IsLokal) { 'LokalKennwort' } else { 'Kennwort' }) -ConfigPath $ui.TxtConfig.Text } catch { $null }
+}
 function Show-PasswordValueDialog([hashtable]$Start) {
     # eigene Kennwortwerte abfragen, vorbelegt mit den aktuellen Werten der Domäne (oder den zuletzt eingegebenen)
     $cur = if ($script:IsLokal) { Get-DULocalPasswordPolicy } else { @(Get-DUPasswordPolicy | Where-Object Type -eq 'Domäne')[0] }
@@ -3333,7 +3337,8 @@ function Show-PasswordValueDialog([hashtable]$Start) {
     <WrapPanel DockPanel.Dock="Bottom" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,10,0,0">
       <Button Name="PMs" Content="Microsoft-Werte eintragen" Padding="10,4" Margin="0,0,8,4"/>
       <Button Name="PBsi" Content="BSI-Werte eintragen" Padding="10,4" Margin="0,0,8,4"/>
-      <Button Name="PCur" Content="Aktuelle Werte" Padding="10,4" Margin="0,0,24,4"/>
+      <Button Name="PCur" Content="Aktuelle Werte" Padding="10,4" Margin="0,0,8,4"/>
+      <Button Name="PMine" Content="Meine gespeicherten Werte" Padding="10,4" Margin="0,0,24,4"/>
       <Button Name="POk" Content="Nur prüfen …" Padding="12,4" Margin="0,0,8,4"/>
       <Button Name="PSet" Padding="14,4" Margin="0,0,8,4" FontWeight="SemiBold" IsDefault="True" ToolTip="Werte in die Default Domain Policy eintragen (vorher Vorschau, Rückfrage und Sicherung)">In Richtlinie setzen …</Button>
       <Button Name="PCancel" Content="Abbrechen" Padding="12,4" IsCancel="True"/>
@@ -3351,17 +3356,21 @@ function Show-PasswordValueDialog([hashtable]$Start) {
 "@
     $d = New-DUWindow $x
     $d.Keys = @($rows.Keys); $d.Cur = $cur; $d.Ms = $ms; $d.Bsi = $bsi
+    $sv = Get-PasswordSavedGui; $d.Mine = $(if ($sv) { $sv.Werte } else { $null })
+    if (-not $Start -and $sv) { $Start = $sv.Werte }
     $d.Fill = { param($d, $src) foreach ($k in $d.Keys) { $d["P$k"].Text = [string]$src.$k }; $d.PComplexity.IsChecked = [bool]$src.Complexity }
     $yn = { param($b) if ($b) { 'an' } else { 'aus' } }
     foreach ($k in $d.Keys) { $d["H$k"].Text = "$($cur.$k) | $($ms[$k]) | $($bsi[$k])" }
     $d.HComplexity.Text = "$(& $yn $cur.Complexity) | $(& $yn $ms.Complexity) | $(& $yn $bsi.Complexity)"
-    if ($Start) { & $d.Fill $d ([pscustomobject]$Start) } else { & $d.Fill $d $cur }
+    if ($Start) { $m = @{}; foreach ($k in @($d.Keys) + 'Complexity') { $m[$k] = $(if ($Start.ContainsKey($k) -and $null -ne $Start[$k]) { $Start[$k] } else { $cur.$k }) }; & $d.Fill $d ([pscustomobject]$m) } else { & $d.Fill $d $cur }
     $d.Window.Tag = $d
     if ($script:IsLokal) { $d.PIntro.Text = "Vorbelegt mit den aktuellen Werten dieses Computers. Rechts zum Vergleich: aktuell | Microsoft | BSI. 'In Richtlinie setzen' trägt die Werte in die lokale Sicherheitsrichtlinie ein (Vorschau, Rückfrage, vorher Sicherung)."; $d.PSet.ToolTip = 'Werte in die lokale Sicherheitsrichtlinie eintragen (vorher Vorschau, Rückfrage und Sicherung)' }
     $d.PNote.Text = 'Länge über 14 Zeichen: DomainUpdate setzt dann zusätzlich "Grenzwerte für die minimale Kennwortlänge lockern" (Windows Server 2022/2025, Windows 11). Strengere Werte nur für Admins besser als PSO.'
     $d.PMs.Add_Click({ $d = [System.Windows.Window]::GetWindow($this).Tag; & $d.Fill $d ([pscustomobject]$d.Ms) })
     $d.PBsi.Add_Click({ $d = [System.Windows.Window]::GetWindow($this).Tag; & $d.Fill $d ([pscustomobject]$d.Bsi) })
     $d.PCur.Add_Click({ $d = [System.Windows.Window]::GetWindow($this).Tag; & $d.Fill $d $d.Cur })
+    if ($d.Mine) { $d.PMine.ToolTip = "Zuletzt gesetzt am $($sv.Am) ($($sv.Profil))"; $d.PMine.Add_Click({ $d = [System.Windows.Window]::GetWindow($this).Tag; $m = @{}; foreach ($k in $d.Keys) { $m[$k] = $(if ($d.Mine.ContainsKey($k)) { $d.Mine[$k] } else { $d.Cur.$k }) }; $m.Complexity = $(if ($d.Mine.ContainsKey('Complexity')) { $d.Mine.Complexity } else { $d.Cur.Complexity }); & $d.Fill $d ([pscustomobject]$m) }) }
+    else { $d.PMine.Visibility = 'Collapsed' }
     $script:pwdDialogAction = 'Check'
     $d.PSet.Add_Click({ $script:pwdDialogAction = 'Set'; $this.Tag.RaiseEvent((New-Object System.Windows.RoutedEventArgs([System.Windows.Controls.Primitives.ButtonBase]::ClickEvent))) })
     $d.PSet.Tag = $d.POk
@@ -3378,7 +3387,7 @@ function Invoke-PasswordPolicySet {
     # Werte (Profil oder eigene) in die Default Domain Policy schreiben: Vorschau, Rückfrage, Sicherung. Rückgabe $true bei Änderung.
     $p = if ($script:pwdProfile -eq 'Eigene') { @{ Values = $script:pwdCustom } } else { @{ Profile = $script:pwdProfile } }
     $prev = Set-DUPasswordPolicy @p -WhatIf -ConfigPath $ui.TxtConfig.Text
-    if (-not $prev -or $prev.Preview -eq 'keine Änderung') { [System.Windows.MessageBox]::Show('Die Domänenrichtlinie entspricht bereits diesen Werten.', 'Kennwortrichtlinie') | Out-Null; return $false }
+    if (-not $prev -or $prev.Preview -eq 'keine Änderung') { $null = Set-DUPasswordPolicy @p -Confirm:$false -ConfigPath $ui.TxtConfig.Text; [System.Windows.MessageBox]::Show('Die Domänenrichtlinie entspricht bereits diesen Werten. Die Werte sind als Ihre Werte gespeichert.', 'Kennwortrichtlinie') | Out-Null; return $false }
     if (-not (Confirm-Change "Default Domain Policy ändern ($($script:pwdProfile)):`n`n$($prev.Preview -replace '; ', "`n")`n`nHinweis: Benutzer müssen ihr Kennwort erst beim nächsten Wechsel an die neue Länge anpassen." 'Kennwortrichtlinie ändern')) { return $false }
     $r = Set-DUPasswordPolicy @p -Confirm:$false -ConfigPath $ui.TxtConfig.Text
     if ($r.Changed) { Add-Log "Kennwortrichtlinie geändert, Sicherung: $($r.Backup)"; [System.Windows.MessageBox]::Show("Kennwortrichtlinie gesetzt.`nSicherung: $($r.Backup)`n`nGilt nach der Replikation auf alle Domänencontroller (meist wenige Minuten).", 'Kennwortrichtlinie', 'OK', 'Information') | Out-Null }
@@ -3388,7 +3397,7 @@ function Show-PasswordGrid {
     $title = if ($script:pwdProfile -eq 'Eigene') { 'Kennwortrichtlinie - Prüfung gegen eigene Werte' } else { "Kennwortrichtlinie - Prüfung ($($script:pwdProfile))" }
     Show-ActionGrid $title { if ($script:pwdProfile -eq 'Eigene') { @(Test-DUPasswordPolicy -Values $script:pwdCustom) } else { @(Test-DUPasswordPolicy -Profile $script:pwdProfile) } } @('Richtlinie', 'Einstellung', 'Ist', 'Empfehlung', 'Bewertung', 'Hinweis') @(
         @{ Label = 'In Richtlinie setzen (Default Domain Policy) …'; Icon = 0xE73E; Danger = $true; Act = { param($s) if (Invoke-PasswordPolicySet) { 'reload' } } }
-        @{ Label = 'Eigene Werte eingeben …'; Icon = 0xE70F; Act = { param($s, $c)
+        @{ Label = 'Eigene Werte bearbeiten / setzen …'; Icon = 0xE70F; Act = { param($s, $c)
             $v = Show-PasswordValueDialog $script:pwdCustom; if (-not $v) { return }
             $script:pwdCustom = $v; $script:pwdProfile = 'Eigene'; $c.Window.Title = 'Kennwortrichtlinie - Prüfung gegen eigene Werte'
             if ($script:pwdDialogAction -eq 'Set') { [void](Invoke-PasswordPolicySet) }; 'reload' } }
@@ -3399,9 +3408,13 @@ function Show-PasswordGrid {
     ) 'Knopf "In Richtlinie setzen" schreibt die Werte in die Default Domain Policy (Vorschau, Rückfrage, vorher Sicherung) und setzt sie sofort am Domänenobjekt. PSOs (abweichende Richtlinien für Gruppen) brauchen RSAT AD.'
 }
 $ui.MnuPwd.Add_Click({ try {
-    $p = Show-Input "Prüfen gegen:`nM = Microsoft Security Baseline (14 Zeichen, Sperre nach 10 Versuchen)`nB = Orientierung BSI IT-Grundschutz (12 Zeichen)`nE = eigene Werte (werden einzeln abgefragt, vorbelegt mit den aktuellen Werten)" 'Kennwortrichtlinie' 'M'
+    # zuletzt gesetzte Werte vorbelegen (Maßstab bleibt Ihr Profil, auch nach Neustart des Tools)
+    $sv = Get-PasswordSavedGui; $def = 'M'
+    if ($sv) { if ($sv.Profil -eq 'Eigene') { if (-not $script:pwdCustom) { $script:pwdCustom = $sv.Werte }; $def = 'G' } elseif ($sv.Profil -eq 'BSI') { $def = 'B' } }
+    $p = Show-Input "Prüfen gegen:`nM = Microsoft Security Baseline (14 Zeichen, Sperre nach 10 Versuchen)`nB = Orientierung BSI IT-Grundschutz (12 Zeichen)`nE = eigene Werte eingeben/ändern (vorbelegt mit Ihren gespeicherten, sonst den aktuellen Werten)$(if ($sv -and $sv.Profil -eq 'Eigene') { "`nG = Ihre gespeicherten Werte (zuletzt gesetzt am $($sv.Am))" })" 'Kennwortrichtlinie' $def
     if (-not $p) { return }
     switch ($p.Trim().ToUpper()) {
+        'G' { if ($sv -and $sv.Werte.Count) { $script:pwdCustom = $sv.Werte; $script:pwdProfile = 'Eigene' } else { $script:pwdProfile = 'Microsoft' } }
         'B' { $script:pwdProfile = 'BSI' }
         'E' { $v = Show-PasswordValueDialog $script:pwdCustom; if (-not $v) { return }; $script:pwdCustom = $v; $script:pwdProfile = 'Eigene'; if ($script:pwdDialogAction -eq 'Set') { [void](Invoke-PasswordPolicySet) } }
         default { $script:pwdProfile = 'Microsoft' }
@@ -4742,8 +4755,10 @@ function Get-GpoBaselineTargetGui([string]$Product) {
     try { & (Get-Module DomainUpdate) { param($p) Get-DUGpoBaselineTarget -Product $p -Values @(Get-DUGpoRegistryValue -KeyPrefix ($script:DUGpoProducts[$p].Prefix -split '\|')) } $Product }
     catch { "DomainUpdate - $Product" }
 }
-function Show-GpoBaselineProposal([object[]]$Rows, [string]$Title = 'Vorschlag: Sicherheitsvorlagen setzen') {
+function Show-GpoBaselineProposal([object[]]$Rows, [string]$Title = 'Vorschlag: Sicherheitsvorlagen setzen', [switch]$Local) {
     # Vorschlagsliste: jede Einstellung erläutert, Auswahl alle/markierte/keine, Wert und Ziel-GPO je Zeile änderbar. Rückgabe $true, wenn etwas gesetzt wurde.
+    # Ab v5.3.0: Werte sind die eigenen Werte (gespeichert in Config\Sicherheitswerte.json), auch bereits gesetzte Einstellungen lassen sich ändern
+    # und erneut setzen. -Local: dieser Computer (Registrierung) statt GPO.
     $Rows = @($Rows | Where-Object { $_ })
     if (-not $Rows) { [System.Windows.MessageBox]::Show('Keine Einstellungen ausgewählt.', 'Sicherheitsvorlagen') | Out-Null; return $false }
     $x = @'
@@ -4759,6 +4774,7 @@ function Show-GpoBaselineProposal([object[]]$Rows, [string]$Title = 'Vorschlag: 
     </WrapPanel>
     <DockPanel DockPanel.Dock="Bottom" Margin="0,6,0,0">
       <Button Name="POk" DockPanel.Dock="Right" Content="Ausgewählte setzen …" Padding="14,4" Margin="6,0,0,0" FontWeight="SemiBold"/>
+      <Button Name="PSave" DockPanel.Dock="Right" Content="Nur Werte merken" Padding="14,4" Margin="6,0,0,0" ToolTip="Ausgewählte Werte als eigene Werte speichern, ohne jetzt etwas zu setzen (Maßstab für die Prüfung, Vorbelegung beim nächsten Setzen)"/>
       <Button Name="PCancel" DockPanel.Dock="Right" Content="Abbrechen" Padding="14,4"/>
       <TextBlock Name="PCount" VerticalAlignment="Center"/>
     </DockPanel>
@@ -4775,6 +4791,7 @@ function Show-GpoBaselineProposal([object[]]$Rows, [string]$Title = 'Vorschlag: 
         <DataGridTextColumn Header="Erläuterung" Binding="{Binding Erlaeuterung}" IsReadOnly="True" Width="*"/>
         <DataGridTextColumn Header="Ist" Binding="{Binding Ist}" IsReadOnly="True"/>
         <DataGridTextColumn Header="Empfohlen" Binding="{Binding Empfohlen}" IsReadOnly="True"/>
+        <DataGridTextColumn Header="Quelle" Binding="{Binding Quelle}" IsReadOnly="True"/>
         <DataGridTextColumn Header="Wert (änderbar)" Binding="{Binding Wert, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"/>
         <DataGridTextColumn Header="Ziel-GPO (änderbar)" Binding="{Binding Gpo, Mode=TwoWay, UpdateSourceTrigger=LostFocus}"/>
       </DataGrid.Columns>
@@ -4782,17 +4799,24 @@ function Show-GpoBaselineProposal([object[]]$Rows, [string]$Title = 'Vorschlag: 
   </DockPanel>
 </Window>
 '@
-    $w = New-DUWindow $x; $w.Window.Title = "$Title - Ebene $($script:gbLevel)"
-    $w.PHint.Text = 'Vorschlag: Jede Zeile ist eine Einstellung mit Erläuterung. Haken = wird gesetzt. Werte und Ziel-GPO können je Zeile geändert werden (Doppelklick bzw. F2 in die Zelle). Zeile anklicken = Details und Herstellerlink unten. Vor dem Setzen wird die Ziel-GPO gesichert (Backup-GPO); neue GPOs werden angelegt und mit der Domäne verknüpft.'
+    $level = if ($Local) { $script:lblLevel } else { $script:gbLevel }
+    $w = New-DUWindow $x; $w.Window.Title = "$Title - Ebene $level"; $w.Local = [bool]$Local; $w.Level = $level
+    $w.PHint.Text = 'Jede Zeile ist eine Einstellung mit Erläuterung. Haken = wird gesetzt (auch bereits gesetzte Einstellungen lassen sich erneut setzen). Werte und Ziel-GPO können je Zeile geändert werden (Doppelklick bzw. F2 in die Zelle). Ein abweichender Wert wird als IHR Wert gespeichert und ist danach der Maßstab für die Prüfung und die Vorbelegung beim nächsten Setzen - er wird nie von der Empfehlung überschrieben. "Markierte: Wert auf Empfehlung zurück" macht das rückgängig. Zeile anklicken = Details und Herstellerlink unten. Vor dem Setzen wird die Ziel-GPO gesichert (Backup-GPO); neue GPOs werden angelegt und mit der Domäne verknüpft.'
+    if ($Local) {
+        $w.PHint.Text = 'Jede Zeile ist eine Einstellung mit Erläuterung. Haken = wird in die Registrierung dieses Computers geschrieben (auch bereits gesetzte Einstellungen lassen sich erneut setzen). Werte je Zeile änderbar (Doppelklick bzw. F2). Ein abweichender Wert wird als IHR Wert gespeichert und ist danach der Maßstab für Prüfung und erneutes Setzen. "Markierte: Wert auf Empfehlung zurück" macht das rückgängig. Vorher Sicherung der alten Werte (Cache\AdBackup).'
+        $w.PGpo.Visibility = 'Collapsed'; $w.PGrid.Columns[$w.PGrid.Columns.Count - 1].Visibility = 'Collapsed'
+    }
     $dt = New-Object System.Data.DataTable
-    foreach ($cn in 'Product', 'Produkt', 'Id', 'Einstellung', 'Erlaeuterung', 'Ist', 'Empfohlen', 'Wert', 'Typ', 'Gpo', 'IstGpo', 'Doku', 'Schluessel', 'Status', 'Ebene') { [void]$dt.Columns.Add($cn, [string]) }
+    foreach ($cn in 'Product', 'Produkt', 'Id', 'Einstellung', 'Erlaeuterung', 'Ist', 'Empfohlen', 'Quelle', 'Wert', 'Typ', 'Gpo', 'IstGpo', 'Doku', 'Schluessel', 'Status', 'Ebene') { [void]$dt.Columns.Add($cn, [string]) }
     [void]$dt.Columns.Add('Setzen', [bool])
     $tgt = @{}
     foreach ($r in $Rows) {
-        if (-not $tgt.ContainsKey($r.Product)) { $tgt[$r.Product] = Get-GpoBaselineTargetGui $r.Product }
+        if (-not $Local -and -not $tgt.ContainsKey($r.Product)) { $tgt[$r.Product] = Get-GpoBaselineTargetGui $r.Product }
         $row = $dt.NewRow()
+        $emp = if ($null -ne $r.Empfohlen -and [string]$r.Empfohlen -ne '') { [string]$r.Empfohlen } else { [string]$r.Soll }
         $row.Product = [string]$r.Product; $row.Produkt = [string]$r.Produkt; $row.Id = [string]$r.Id; $row.Einstellung = [string]$r.Einstellung; $row.Erlaeuterung = [string]$r.Begruendung
-        $row.Ist = [string]$r.Ist; $row.Empfohlen = [string]$r.Soll; $row.Wert = [string]$r.Soll; $row.Typ = [string]$r.Typ; $row.Gpo = [string]$tgt[$r.Product]; $row.IstGpo = [string]$r.GPO
+        $row.Ist = [string]$r.Ist; $row.Empfohlen = $emp; $row.Wert = [string]$r.Soll; $row.Quelle = $(if ([string]$r.Soll -ne $emp) { 'eigener Wert' } else { 'Empfehlung' }); $row.Typ = [string]$r.Typ
+        $row.Gpo = $(if ($Local) { 'lokal' } else { [string]$tgt[$r.Product] }); $row.IstGpo = [string]$r.GPO
         $row.Doku = [string]$r.Doku; $row.Schluessel = [string]$r.Schluessel; $row.Status = [string]$r.Status; $row.Ebene = [string]$r.Ebene
         $row.Setzen = ([string]$r.Status -ne 'OK')
         $dt.Rows.Add($row)
@@ -4801,7 +4825,7 @@ function Show-GpoBaselineProposal([object[]]$Rows, [string]$Title = 'Vorschlag: 
     $w.PGrid.ItemsSource = $dt.DefaultView
     $w.UpdCount = { param($w) $n = @($w.Table.Rows | Where-Object { $_.Setzen }).Count; $w.PCount.Text = "$n von $($w.Table.Rows.Count) ausgewählt" }
     & $w.UpdCount $w
-    foreach ($b in 'PAll', 'PNone', 'PMarked', 'PReset', 'PGpo', 'POk', 'PCancel') { $w[$b].Tag = $w }
+    foreach ($b in 'PAll', 'PNone', 'PMarked', 'PReset', 'PGpo', 'POk', 'PSave', 'PCancel') { $w[$b].Tag = $w }
     $w.PGrid.Tag = $w
     $script:gbProp = $w
     $dt.Add_ColumnChanged({ param($s, $e) if ($e.Column.ColumnName -eq 'Setzen') { if ($script:gbProp) { & $script:gbProp.UpdCount $script:gbProp } } })
@@ -4810,13 +4834,22 @@ function Show-GpoBaselineProposal([object[]]$Rows, [string]$Title = 'Vorschlag: 
     $w.PMarked.Add_Click({ $w = $this.Tag; $sel = @($w.PGrid.SelectedItems | ForEach-Object { $_.Row })
         if (-not $sel) { [System.Windows.MessageBox]::Show('Bitte zuerst Zeilen markieren (Strg/Umschalt + Klick).', 'Sicherheitsvorlagen') | Out-Null; return }
         foreach ($r in $w.Table.Rows) { $r.Setzen = ($sel -contains $r) }; & $w.UpdCount $w })
-    $w.PReset.Add_Click({ $w = $this.Tag; foreach ($v in @($w.PGrid.SelectedItems)) { $v.Row.Wert = $v.Row.Empfohlen } })
+    $w.PReset.Add_Click({ $w = $this.Tag; [void]$w.PGrid.CommitEdit('Row', $true); foreach ($v in @($w.PGrid.SelectedItems)) { $v.Row.Wert = $v.Row.Empfohlen; $v.Row.Setzen = $true }; & $w.UpdCount $w })
+    $w.PSave.Add_Click({ try { $w = $this.Tag
+        [void]$w.PGrid.CommitEdit('Row', $true)
+        $sel = @($w.Table.Rows | Where-Object { $_.Setzen }); if (-not $sel) { [System.Windows.MessageBox]::Show('Keine Einstellung ausgewählt.', 'Sicherheitsvorlagen') | Out-Null; return }
+        $vals = @{}; foreach ($r in $sel) { $vals[[string]$r.Id] = ([string]$r.Wert).Trim() }
+        $n = Invoke-DUModuleCmd { param($a, $v, $c) Update-DUOwnBaselineValues -Area $a -Values $v -ConfigPath $c } @($(if ($w.Local) { 'Lokal' } else { 'Gpo' }), $vals, $ui.TxtConfig.Text)
+        foreach ($r in $sel) { $r.Quelle = $(if (([string]$r.Wert).Trim() -ne [string]$r.Empfohlen) { 'eigener Wert' } else { 'Empfehlung' }) }
+        Add-Log "Sicherheitsvorlagen: eigene Werte gemerkt ($n Änderung(en))."
+        [System.Windows.MessageBox]::Show("Werte gemerkt ($n Änderung(en)). Sie sind jetzt der Maßstab für die Prüfung; gesetzt wird erst mit 'Ausgewählte setzen'.", 'Sicherheitsvorlagen', 'OK', 'Information') | Out-Null
+        $w.Result = $true } catch { Add-Log "FEHLER: $(Get-ErrText $_)"; [System.Windows.MessageBox]::Show($_.Exception.Message, 'Sicherheitsvorlagen', 'OK', 'Error') | Out-Null } })
     $w.PGpo.Add_Click({ $w = $this.Tag; $sel = @($w.PGrid.SelectedItems | ForEach-Object { $_.Row }); if (-not $sel) { return }
         $g = Show-Input 'Ziel-GPO für die markierten Zeilen (vorhandene GPO oder neuer Name - wird dann angelegt und mit der Domäne verknüpft):' 'Ziel-GPO' ([string]$sel[0].Gpo)
         if ($g) { foreach ($r in $sel) { $r.Gpo = $g.Trim() } } })
     $w.PGrid.Add_SelectionChanged({ $w = $this.Tag; $v = $this.SelectedItem; if (-not $v) { return }; $r = $v.Row
         $hint = if ($r.Typ -eq 'DWord') { 'Zahl (meist 1 = an/aktiv, 0 = aus; bei Regeln 1 = blockieren, 2 = nur überwachen, 6 = warnen).' } else { 'Text.' }
-        $t = "$($r.Einstellung)   [$($r.Produkt), Ebene $($r.Ebene), Status: $($r.Status)]`n`nWarum: $($r.Erlaeuterung)`n`nIst: $($r.Ist)$(if ($r.IstGpo) { " (in GPO: $($r.IstGpo))" })   Empfohlen: $($r.Empfohlen)   Wert: $hint`nRegistrierung: $($r.Schluessel) ($($r.Typ))`nAnleitung beim Hersteller: $($r.Doku)"
+        $t = "$($r.Einstellung)   [$($r.Produkt), Ebene $($r.Ebene), Status: $($r.Status)]`n`nWarum: $($r.Erlaeuterung)`n`nIst: $($r.Ist)$(if ($r.IstGpo) { " (in GPO: $($r.IstGpo))" })   Empfohlen: $($r.Empfohlen)   Ihr Wert: $($r.Wert) ($($r.Quelle))   Wert: $hint`nRegistrierung: $($r.Schluessel) ($($r.Typ))`nAnleitung beim Hersteller: $($r.Doku)"
         Set-DetailText $w.PDetail $t })
     $w.PCancel.Add_Click({ $this.Tag.Window.Close() })
     $w.POk.Add_Click({ try { $w = $this.Tag
@@ -4827,19 +4860,27 @@ function Show-GpoBaselineProposal([object[]]$Rows, [string]$Title = 'Vorschlag: 
         if ($bad) { [System.Windows.MessageBox]::Show("Bitte Werte korrigieren:`n`n$($bad -join "`n")", 'Sicherheitsvorlagen', 'OK', 'Warning') | Out-Null; return }
         $noGpo = @($sel | Where-Object { -not ([string]$_.Gpo).Trim() }); if ($noGpo) { [System.Windows.MessageBox]::Show('Bei mindestens einer Zeile fehlt die Ziel-GPO.', 'Sicherheitsvorlagen', 'OK', 'Warning') | Out-Null; return }
         $groups = @($sel | Group-Object { "$($_.Product)|$(([string]$_.Gpo).Trim())" })
-        $txt = foreach ($g in $groups) { $p = $g.Group[0]; $isNew = -not @(Get-DUGpo -Name ([string]$p.Gpo).Trim())
-            "GPO '$(([string]$p.Gpo).Trim())'$(if ($isNew) { ' (NEU, verknüpft mit der Domäne)' }) - $($p.Produkt): $($g.Count) Einstellung(en)"
-            foreach ($r in @($g.Group | Select-Object -First 12)) { "   $($r.Einstellung): $($r.Ist) -> $($r.Wert)$(if ($r.Wert -ne $r.Empfohlen) { ' (eigener Wert)' })" }
+        $line = { param($r) $wv = ([string]$r.Wert).Trim(); "   $($r.Einstellung): $($r.Ist) -> $wv$(if ($wv -ne [string]$r.Empfohlen) { ' (eigener Wert)' })$(if ($wv -eq [string]$r.Ist) { ' (erneut)' })" }
+        $txt = foreach ($g in $groups) { $p = $g.Group[0]
+            if ($w.Local) { "Dieser Computer - $($p.Produkt): $($g.Count) Einstellung(en)" }
+            else { $isNew = -not @(Get-DUGpo -Name ([string]$p.Gpo).Trim()); "GPO '$(([string]$p.Gpo).Trim())'$(if ($isNew) { ' (NEU, verknüpft mit der Domäne)' }) - $($p.Produkt): $($g.Count) Einstellung(en)" }
+            foreach ($r in @($g.Group | Select-Object -First 12)) { & $line $r }
             if ($g.Count -gt 12) { "   … und $($g.Count - 12) weitere" } }
+        if ($w.Local) { $hint = @(foreach ($p in @($sel | ForEach-Object Product | Sort-Object -Unique)) { Invoke-DUModuleCmd { param($x) Get-DULocalBaselineHint -Product $x } @($p) }); if ($hint) { $txt = @($txt) + @('', "Hinweis: $($hint -join "`n")") } }
+        $txt = @($txt) + @('', 'Abweichende Werte werden als Ihre Werte gespeichert.')
         if (-not (Confirm-Change ($txt -join "`n") 'Sicherheitsvorlagen setzen')) { return }
         $done = 0
         foreach ($g in $groups) { $p = $g.Group[0]
             $vals = @{}; foreach ($r in $g.Group) { $vals[[string]$r.Id] = ([string]$r.Wert).Trim() }
-            try { $res = Set-DUGpoBaseline -Product $p.Product -Level $script:gbLevel -Id @($g.Group | ForEach-Object { [string]$_.Id }) -Values $vals -GpoName ([string]$p.Gpo).Trim() -ConfigPath $ui.TxtConfig.Text -Confirm:$false
-                  if ($res) { $done += [int]$res.Count; Add-Log "Sicherheitsvorlage $($p.Produkt): $($res.Count) Einstellung(en) in GPO '$($res.GpoName)' gesetzt." } }
+            $ids = @($g.Group | ForEach-Object { [string]$_.Id })
+            try {
+                if ($w.Local) { $res = Set-DULocalBaseline -Product $p.Product -Level $w.Level -Id $ids -Values $vals -Force -ConfigPath $ui.TxtConfig.Text -Confirm:$false
+                                if ($res) { $done += [int]$res.Count; Add-Log "Sicherheitsvorlage $($p.Produkt) lokal: $($res.Count) Einstellung(en) gesetzt$(if ($res.Backup) { ", Sicherung: $($res.Backup)" })." } }
+                else { $res = Set-DUGpoBaseline -Product $p.Product -Level $w.Level -Id $ids -Values $vals -Force -GpoName ([string]$p.Gpo).Trim() -ConfigPath $ui.TxtConfig.Text -Confirm:$false
+                       if ($res) { $done += [int]$res.Count; Add-Log "Sicherheitsvorlage $($p.Produkt): $($res.Count) Einstellung(en) in GPO '$($res.GpoName)' gesetzt." } } }
             catch { Add-Log "FEHLER $($p.Produkt): $(Get-ErrText $_)"; [System.Windows.MessageBox]::Show("$($p.Produkt): $($_.Exception.Message)", 'Sicherheitsvorlagen', 'OK', 'Error') | Out-Null } }
-        [System.Windows.MessageBox]::Show("$done Einstellung(en) gesetzt. Gilt nach gpupdate bzw. Neustart/Anmeldung.", 'Sicherheitsvorlagen', 'OK', 'Information') | Out-Null
-        $w.Result = ($done -gt 0); $w.Window.Close() } catch { Add-Log "FEHLER: $(Get-ErrText $_)"; [System.Windows.MessageBox]::Show($_.Exception.Message, 'Sicherheitsvorlagen', 'OK', 'Error') | Out-Null } })
+        [System.Windows.MessageBox]::Show("$done Einstellung(en) gesetzt. $(if ($w.Local) { 'Edge/Chrome/Office übernehmen die Werte nach einem Neustart des Programms.' } else { 'Gilt nach gpupdate bzw. Neustart/Anmeldung.' })`n`nIhre Werte sind gespeichert und bleiben bearbeitbar (Liste: 'Bearbeiten / erneut setzen').", 'Sicherheitsvorlagen', 'OK', 'Information') | Out-Null
+        $w.Result = ($w.Result -or $done -gt 0); $w.Window.Close() } catch { Add-Log "FEHLER: $(Get-ErrText $_)"; [System.Windows.MessageBox]::Show($_.Exception.Message, 'Sicherheitsvorlagen', 'OK', 'Error') | Out-Null } })
     [void]$w.Window.ShowDialog()
     [bool]$w.Result
 }
@@ -4856,13 +4897,24 @@ function Show-AdmxStore {
     ) 'Die Einstellungen wirken auch ohne ADMX-Vorlagen. Mit Vorlagen im Zentralspeicher zeigt der GPO-Editor sie verständlich an (sonst nur als "Zusätzliche Registrierungseinstellungen"). Vorhandene Dateien werden vor dem Ersetzen gesichert (Cache\AdmxBackup).'
 }
 function Show-GpoBaselineGrid {
-    $hint = "Ebene $($script:gbLevel). Geprüft werden ALLE GPOs der Domäne (Bestand). Grün = gesetzt wie empfohlen, Gelb = abweichend oder widersprüchlich, i = noch nicht gesetzt. Zeile anklicken = Erläuterung und Herstellerlink unten. 'Vorschlag anzeigen und setzen' zeigt vor dem Setzen jede Einstellung einzeln (alle/markierte/keine, Werte änderbar). " + (@($script:gbHints) -join ' ')
-    Show-ActionGrid "Sicherheitsvorlagen per GPO - Ebene $($script:gbLevel)" { @(Test-DUGpoBaseline -Level $script:gbLevel | Sort-Object Produkt, @{ e = { @{ abweichend = 0; 'widersprüchlich' = 1; fehlt = 2; OK = 3 }[$_.Status] } }, Id) } @('@Ampel=Ampel', 'Status', 'Produkt', 'Ebene', 'Einstellung', 'Ist', 'Soll=Empfohlen', 'GPO=gesetzt in GPO') @(
+    $hint = "Ebene $($script:gbLevel). Geprüft werden ALLE GPOs der Domäne (Bestand). Maßstab ist Ihr eigener Wert, sonst die Empfehlung (Spalte Quelle). Grün = gesetzt wie Soll, Gelb = abweichend oder widersprüchlich, i = noch nicht gesetzt. Zeile anklicken = Erläuterung und Herstellerlink unten. 'Bearbeiten / erneut setzen' öffnet die Einstellungen (auch bereits gesetzte) mit änderbaren Werten; Ihre Werte werden gespeichert (Config\Sicherheitswerte.json) und nie von der Empfehlung überschrieben. " + (@($script:gbHints) -join ' ')
+    Show-ActionGrid "Sicherheitsvorlagen per GPO - Ebene $($script:gbLevel)" { @(Test-DUGpoBaseline -Level $script:gbLevel -ConfigPath $ui.TxtConfig.Text | Sort-Object Produkt, @{ e = { @{ abweichend = 0; 'widersprüchlich' = 1; fehlt = 2; OK = 3 }[$_.Status] } }, Id) } @('@Ampel=Ampel', 'Status', 'Produkt', 'Ebene', 'Einstellung', 'Ist', 'Soll', 'Quelle', 'Empfohlen', 'GPO=gesetzt in GPO') @(
         @{ Label = 'Vorschlag anzeigen und setzen …'; Icon = 0xE73E; Danger = $true; Default = $true; Act = { param($s, $c)
-            # markierte Zeilen, sonst alle noch nicht passenden Einstellungen der Liste (Filter wird berücksichtigt)
-            $rows = @($s); if ($rows.Count -le 1) { $rows = @($c.AGrid.ItemsSource | Where-Object { $_.Status -ne 'OK' }) }
-            if (-not $rows) { [System.Windows.MessageBox]::Show('Alle Einstellungen sind bereits wie empfohlen gesetzt.', 'Sicherheitsvorlagen') | Out-Null; return }
+            # mehrere markierte Zeilen, eine markierte bereits gesetzte Zeile (bearbeiten), sonst alle noch nicht passenden Einstellungen der Liste (Filter wird berücksichtigt)
+            $rows = @($s); if ($rows.Count -eq 1 -and $rows[0].Status -ne 'OK') { $rows = @() }
+            if (-not $rows) { $rows = @($c.AGrid.ItemsSource | Where-Object { $_.Status -ne 'OK' }) }
+            if (-not $rows) { $rows = @($c.AGrid.ItemsSource) }
             if (Show-GpoBaselineProposal $rows) { 'reload' } } }
+        @{ Label = 'Markierte bearbeiten / erneut setzen …'; Icon = 0xE70F; NeedSel = $true; Danger = $true; Act = { param($s)
+            if (Show-GpoBaselineProposal @($s) 'Bearbeiten / erneut setzen') { 'reload' } } }
+        @{ Label = 'Alle bearbeiten / erneut setzen …'; Icon = 0xE70F; NoMenu = $true; Danger = $true; Act = { param($s, $c)
+            if (Show-GpoBaselineProposal @($c.AGrid.ItemsSource) 'Bearbeiten / erneut setzen') { 'reload' } } }
+        @{ Label = 'Markierte: eigenen Wert entfernen (wieder Empfehlung) …'; Icon = 0xE7A7; NeedSel = $true; When = { param($s) [bool]@($s | Where-Object { $_.Quelle -eq 'eigener Wert' }) }; Act = { param($s)
+            $own = @($s | Where-Object { $_.Quelle -eq 'eigener Wert' }); if (-not $own) { return }
+            if (-not (Confirm-Change "Eigene Werte entfernen, Maßstab ist dann wieder die Empfehlung:`n`n$((@($own | ForEach-Object { "$($_.Einstellung): $($_.Soll) -> Empfehlung $($_.Empfohlen)" })) -join "`n")`n`nIn der GPO ändert sich dadurch noch nichts - zum Übernehmen danach 'bearbeiten / erneut setzen'." 'Eigene Werte entfernen')) { return }
+            $null = Set-DUSecurityValue -Id @($own | ForEach-Object { [string]$_.Id }) -Reset -ConfigPath $ui.TxtConfig.Text -Confirm:$false; 'reload' } }
+        @{ Label = 'Eigene Werte anzeigen'; Icon = 0xE8FD; NoMenu = $true; Act = { param($s)
+            Show-TableWindow 'Eigene Werte der Sicherheitsvorlagen (Config\Sicherheitswerte.json)' @(Get-DUSecurityValue -ConfigPath $ui.TxtConfig.Text) @('Produkt', 'Id', 'Einstellung', 'Wert', 'Empfohlen', 'Gpo', 'Am', 'Von') } }
         @{ Label = 'Vorschlag für ein Produkt …'; Icon = 0xE762; Danger = $true; NoMenu = $true; Act = { param($s, $c)
             $a = Show-Input "Welches Produkt (Ebene $($script:gbLevel))?`nD = Microsoft Defender`nO = Microsoft 365 Apps`nE = Microsoft Edge`nC = Google Chrome" 'Sicherheitsvorlage' 'E'; if (-not $a) { return }
             $p = @{ D = 'Defender'; O = 'Office'; E = 'Edge'; C = 'Chrome' }[$a.Trim().ToUpper()]; if (-not $p) { return }
@@ -4877,7 +4929,7 @@ function Show-GpoBaselineGrid {
             $pref = @(& (Get-Module DomainUpdate) { foreach ($p in $script:DUGpoProducts.Values) { $p.Prefix -split '\|' } })
             Show-TableWindow 'Bestand: Defender/Office/Edge/Chrome-Einstellungen in allen GPOs' @(Get-DUGpoRegistryValue -KeyPrefix $pref | Select-Object GpoName, Key, ValueName, Type, Data, Deleted, GpoStatus, LinkedTo) @('GpoName', 'Key', 'ValueName', 'Type', 'Data', 'Deleted', 'GpoStatus', 'LinkedTo') } }
         @{ Label = 'ADMX-Vorlagen …'; Icon = 0xE8B7; NoMenu = $true; Act = { param($s) Show-AdmxStore } }
-    ) $hint { param($r) "$($r.Einstellung)   [$($r.Produkt), Ebene $($r.Ebene), Status: $($r.Status)]`nWarum: $($r.Begruendung)`nIst: $($r.Ist)$(if ($r.GPO) { " (in GPO: $($r.GPO))" })   Empfohlen: $($r.Soll)   Registrierung: $($r.Schluessel) ($($r.Typ))`nAnleitung beim Hersteller: $($r.Doku)" }
+    ) $hint { param($r) "$($r.Einstellung)   [$($r.Produkt), Ebene $($r.Ebene), Status: $($r.Status)]`nWarum: $($r.Begruendung)`nIst: $($r.Ist)$(if ($r.GPO) { " (in GPO: $($r.GPO))" })   Soll: $($r.Soll) ($($r.Quelle))   Empfohlen: $($r.Empfohlen)   Registrierung: $($r.Schluessel) ($($r.Typ))`nAnleitung beim Hersteller: $($r.Doku)" }
 }
 $ui.MnuGpoBaseline.Add_Click({ try {
     $script:gbHints = @(& (Get-Module DomainUpdate) { foreach ($p in $script:DUGpoProducts.Values) { "$($p.Label): $($p.Hint)" } })
@@ -4981,18 +5033,22 @@ function Show-LocalUsersGui {
 function Invoke-LocalPasswordSet {
     $p = if ($script:lpwdProfile -eq 'Eigene') { @{ Values = $script:pwdCustom } } else { @{ Profile = $script:lpwdProfile } }
     $prev = Set-DULocalPasswordPolicy @p -WhatIf -ConfigPath (Get-UiCfgPath)
-    if (-not $prev -or $prev.Preview -eq 'keine Änderung') { [System.Windows.MessageBox]::Show('Die lokale Richtlinie entspricht bereits diesen Werten.', 'Kennwortrichtlinie') | Out-Null; return $false }
+    if (-not $prev -or $prev.Preview -eq 'keine Änderung') { $null = Set-DULocalPasswordPolicy @p -Confirm:$false -ConfigPath (Get-UiCfgPath); [System.Windows.MessageBox]::Show('Die lokale Richtlinie entspricht bereits diesen Werten. Die Werte sind als Ihre Werte gespeichert.', 'Kennwortrichtlinie') | Out-Null; return $false }
     if (-not (Confirm-Change "Lokale Kennwortrichtlinie ändern ($($script:lpwdProfile)):`n`n$($prev.Preview -replace '; ', "`n")`n`nGilt für neue Kennwörter; vorhandene Kennwörter bleiben gültig." 'Kennwortrichtlinie ändern')) { return $false }
     $r = Set-DULocalPasswordPolicy @p -Confirm:$false -ConfigPath (Get-UiCfgPath)
     if ($r.Changed) { [System.Windows.MessageBox]::Show("Lokale Kennwortrichtlinie gesetzt.`nSicherung: $($r.Backup)", 'Kennwortrichtlinie') | Out-Null }
     [bool]$r.Changed
 }
 function Show-LocalPasswordGrid {
-    if (-not $script:lpwdProfile) { $script:lpwdProfile = 'Microsoft' }
+    if (-not $script:lpwdProfile) {
+        # zuletzt gesetztes Profil bzw. Ihre gespeicherten Werte als Maßstab
+        $sv = Get-PasswordSavedGui; $script:lpwdProfile = 'Microsoft'
+        if ($sv) { if ($sv.Profil -eq 'Eigene' -and $sv.Werte.Count) { $script:pwdCustom = $sv.Werte; $script:lpwdProfile = 'Eigene' } elseif ($sv.Profil -in 'Microsoft', 'BSI') { $script:lpwdProfile = $sv.Profil } }
+    }
     Show-ActionGrid "Kennwort- und Sperrrichtlinie dieses Computers ($($script:lpwdProfile))" { if ($script:lpwdProfile -eq 'Eigene') { @(Test-DULocalPasswordPolicy -Values $script:pwdCustom) } else { @(Test-DULocalPasswordPolicy -Profile $script:lpwdProfile) } } @('@Bewertung=Bewertung', 'Richtlinie', 'Einstellung', 'Ist', 'Empfehlung', 'Hinweis') @(
         @{ Label = 'Microsoft-Empfehlung setzen …'; Icon = 0xE73E; Danger = $true; NoMenu = $true; Act = { param($s) $script:lpwdProfile = 'Microsoft'; [void](Invoke-LocalPasswordSet); 'reload' } }
         @{ Label = 'BSI-Orientierung setzen …'; Icon = 0xE73E; Danger = $true; NoMenu = $true; Act = { param($s) $script:lpwdProfile = 'BSI'; [void](Invoke-LocalPasswordSet); 'reload' } }
-        @{ Label = 'Eigene Werte …'; Icon = 0xE70F; NoMenu = $true; Act = { param($s)
+        @{ Label = 'Eigene Werte bearbeiten / setzen …'; Icon = 0xE70F; NoMenu = $true; Act = { param($s)
             $v = Show-PasswordValueDialog $script:pwdCustom; if (-not $v) { return }
             $script:pwdCustom = $v; $script:lpwdProfile = 'Eigene'; if ($script:pwdDialogAction -eq 'Set') { [void](Invoke-LocalPasswordSet) }; 'reload' } }
         @{ Label = 'Sicherung wiederherstellen …'; Icon = 0xE777; NoMenu = $true; Act = { param($s)
@@ -5006,14 +5062,17 @@ function Show-LocalPasswordGrid {
 }
 function Show-LocalBaselineGui {
     if (-not $script:lblLevel) { $script:lblLevel = 'Empfohlen' }
-    Show-ActionGrid "Sicherheitsvorlagen lokal (Ebene $($script:lblLevel))" { @(Test-DULocalBaseline -Level $script:lblLevel) } @('@Ampel=Status', 'Produkt', 'Einstellung', 'Ebene', 'Status=Stand', 'Ist', 'Soll') @(
-        @{ Label = 'Markierte setzen …'; Icon = 0xE73E; NeedSel = $true; Danger = $true; Act = { param($s)
-            $rows = @($s | Where-Object { $_.Status -ne 'OK' }); if (-not $rows) { [System.Windows.MessageBox]::Show('Die markierten Einstellungen sind bereits gesetzt.', 'Sicherheitsvorlagen') | Out-Null; return }
-            $hint = @(foreach ($p in @($rows.Product | Sort-Object -Unique)) { Invoke-DUModuleCmd { param($x) Get-DULocalBaselineHint -Product $x } @($p) })
-            $txt = (@($rows | Select-Object -First 25 | ForEach-Object { "$($_.Produkt): $($_.Einstellung): $($_.Ist) -> $($_.Soll)" }) -join "`n") + $(if ($rows.Count -gt 25) { "`n… und $($rows.Count - 25) weitere" })
-            if (-not (Confirm-Change "$($rows.Count) Einstellung(en) in die Registrierung dieses Computers schreiben:`n`n$txt$(if ($hint) { "`n`nHinweis: $($hint -join "`n")" })" 'Sicherheitsvorlagen setzen')) { return }
-            foreach ($g in @($rows | Group-Object Product)) { $r = Set-DULocalBaseline -Product $g.Name -Level Streng -Id @($g.Group | ForEach-Object Id) -Values (& { $h = @{}; foreach ($x in $g.Group) { $h[[string]$x.Id] = $x.Soll }; $h }) -ConfigPath (Get-UiCfgPath) -Confirm:$false; if ($r.Backup) { Add-Log "Sicherung: $($r.Backup)" } }
-            'reload' } }
+    Show-ActionGrid "Sicherheitsvorlagen lokal (Ebene $($script:lblLevel))" { @(Test-DULocalBaseline -Level $script:lblLevel -ConfigPath (Get-UiCfgPath)) } @('@Ampel=Status', 'Produkt', 'Einstellung', 'Ebene', 'Status=Stand', 'Ist', 'Soll', 'Quelle', 'Empfohlen') @(
+        @{ Label = 'Markierte bearbeiten / setzen …'; Icon = 0xE73E; NeedSel = $true; Danger = $true; Act = { param($s)
+            if (Show-GpoBaselineProposal @($s) 'Sicherheitsvorlagen lokal: bearbeiten / setzen' -Local) { 'reload' } } }
+        @{ Label = 'Alle bearbeiten / erneut setzen …'; Icon = 0xE70F; NoMenu = $true; Danger = $true; Act = { param($s, $c)
+            if (Show-GpoBaselineProposal @($c.AGrid.ItemsSource) 'Sicherheitsvorlagen lokal: bearbeiten / erneut setzen' -Local) { 'reload' } } }
+        @{ Label = 'Markierte: eigenen Wert entfernen (wieder Empfehlung) …'; Icon = 0xE7A7; NeedSel = $true; When = { param($s) [bool]@($s | Where-Object { $_.Quelle -eq 'eigener Wert' }) }; Act = { param($s)
+            $own = @($s | Where-Object { $_.Quelle -eq 'eigener Wert' }); if (-not $own) { return }
+            if (-not (Confirm-Change "Eigene Werte entfernen, Maßstab ist dann wieder die Empfehlung:`n`n$((@($own | ForEach-Object { "$($_.Einstellung): $($_.Soll) -> Empfehlung $($_.Empfohlen)" })) -join "`n")`n`nIn der Registrierung ändert sich dadurch noch nichts - zum Übernehmen danach 'bearbeiten / setzen'." 'Eigene Werte entfernen')) { return }
+            $null = Set-DUSecurityValue -Area Lokal -Id @($own | ForEach-Object { [string]$_.Id }) -Reset -ConfigPath (Get-UiCfgPath) -Confirm:$false; 'reload' } }
+        @{ Label = 'Eigene Werte anzeigen'; Icon = 0xE8FD; NoMenu = $true; Act = { param($s)
+            Show-TableWindow 'Eigene Werte der Sicherheitsvorlagen (Config\Sicherheitswerte.json)' @(Get-DUSecurityValue -Area Lokal -ConfigPath (Get-UiCfgPath)) @('Produkt', 'Id', 'Einstellung', 'Wert', 'Empfohlen', 'Am', 'Von') } }
         @{ Label = 'Alle offenen eines Produkts setzen …'; Icon = 0xE73E; Danger = $true; NoMenu = $true; Act = { param($s, $c)
             $p = Show-Input "Produkt: Defender, Office, Edge oder Chrome" 'Sicherheitsvorlagen' 'Edge'; if (-not $p) { return }
             $p = @('Defender', 'Office', 'Edge', 'Chrome') | Where-Object { $_ -like "$($p.Trim())*" } | Select-Object -First 1; if (-not $p) { return }
@@ -5033,7 +5092,7 @@ function Show-LocalBaselineGui {
             Restore-DULocalBaseline -Path $dlg.FileName -Confirm:$false | Out-Null; 'reload' } }
         @{ Label = 'Anleitung öffnen'; Icon = 0xE897; NeedSel = $true; Default = $true; Act = { param($s) Start-Process @($s)[0].Doku } }
     ) 'Ohne Domäne werden die empfohlenen Richtlinienwerte direkt in die Registrierung geschrieben (HKLM\SOFTWARE\Policies, Microsoft 365 Apps auch HKCU des angemeldeten Kontos). Vorher Vorschau, Rückfrage und Sicherung. Edge/Chrome zeigen die Werte unter edge://policy bzw. chrome://policy.' {
-        param($r) "$($r.Produkt) - $($r.Einstellung) [$($r.Ebene)]`nIst: $($r.Ist)   Soll: $($r.Soll)   ($($r.Status))`n$($r.Begruendung)`nSchlüssel: $($r.Schluessel) ($($r.Typ))`nLink: $($r.Doku)" }
+        param($r) "$($r.Produkt) - $($r.Einstellung) [$($r.Ebene)]`nIst: $($r.Ist)   Soll: $($r.Soll) ($($r.Quelle), Empfehlung $($r.Empfohlen))   ($($r.Status))`n$($r.Begruendung)`nSchlüssel: $($r.Schluessel) ($($r.Typ))`nLink: $($r.Doku)" }
 }
 function Show-LocalPrintersGui {
     Show-ActionGrid 'Drucker dieses Computers' { @(Get-DULocalPrinter -ConfigPath (Get-UiCfgPath)) } @('@Ampel=Status', 'Name', 'Art', 'Anschluss', 'Treiber', 'Treiberdatum', 'Status=Druckerstatus', 'Auftraege=Aufträge', 'Standard', 'Hinweis') @(
