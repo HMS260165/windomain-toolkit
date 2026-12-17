@@ -556,12 +556,17 @@ Menü **Richtlinien › Sicherheitsvorlagen** bzw. `Richtlinien\Sicherheitsvorla
 - **Ebenen:** *Basis* (unkritisch), *Empfohlen* (Microsoft Security Baseline bzw. Chrome Enterprise Security Guide), *Streng* (kann Benutzer einschränken, z. B. Erweiterungen sperren, Kennwortmanager aus).
 - **Inhalt:** Defender (Echtzeit-, Cloud-, PUA-, Netzwerkschutz, Cloud-Schutzstufe, ASR-Regeln: Standardregeln blockieren, übrige erst überwachen, bei *Streng* blockieren), Microsoft 365 Apps (Makros aus dem Internet blockieren, VBA-Warnungen, keine vertrauenswürdigen Netzwerkorte, geschützte Ansicht, automatische Updates), Edge (SmartScreen, Zertifikatfehler, Baseline-Einstellungen, Updates), Chrome (Safe Browsing, Downloads, Hintergrundmodus, Updates).
 - **Setzen:** markierte Einstellungen oder ein ganzes Produkt; vorgeschlagen wird die GPO, die schon Einstellungen des Produkts enthält, sonst *DomainUpdate - <Produkt>* (wird angelegt und mit der Domäne verknüpft). Vorschau, Rückfrage, Backup-GPO; Hinweis, wenn andere GPOs dieselbe Einstellung anders setzen. Benötigt RSAT Gruppenrichtlinienverwaltung (`Set-GPRegistryValue`).
+- **Eigene Werte (ab v5.3):** Jeder Wert ist änderbar, auch nach dem Setzen. Abweichende Werte werden als *Ihre Werte* in `DomainUpdate\Config\Sicherheitswerte.json` gespeichert und sind danach der Maßstab für die Prüfung (Spalte *Quelle*: eigener Wert / Empfehlung) und die Vorbelegung beim erneuten Setzen. Sie werden nie von der Empfehlung oder einem Update überschrieben. *Markierte bzw. Alle bearbeiten / erneut setzen* öffnet auch bereits gesetzte Einstellungen; *Markierte: eigenen Wert entfernen* macht die Empfehlung wieder zum Maßstab.
 - **ADMX-Vorlagen:** Prüfung des Zentralspeichers mit Download-Links (Edge, Chrome, Office) und Kopieren aus einem entpackten Ordner (vorher Sicherung nach `Cache\AdmxBackup`).
 
 ```powershell
 Test-DUGpoBaseline -Level Empfohlen | Format-Table Produkt, Einstellung, Status, Ist, Soll, GPO
 Set-DUGpoBaseline -Product Edge -Level Empfohlen -WhatIf
 Set-DUGpoBaseline -Product Defender -Id DEF01, DEF02, DEF04
+Set-DUGpoBaseline -Product Defender -Id DEF31 -Values @{ DEF31 = 30 }   # eigener Wert, wird gemerkt
+Set-DUSecurityValue -Id DEF31 -Value 30                                 # nur merken, setzt nichts
+Get-DUSecurityValue                                                      # Ihre Werte anzeigen
+Set-DUGpoBaseline -Product Edge -Force                                   # erneut setzen, auch bereits gesetzte (mit Ihren Werten)
 Test-DUAdmxStore
 ```
 
@@ -589,6 +594,15 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 **Lokales Admin-Konto WS_Admin**: Empfohlen ist **Windows LAPS** (Menü *Sicherheit → WS_Admin per Windows LAPS einrichten* bzw. `LAPS-Einrichten.cmd`). Das Tool erweitert auf Wunsch einmalig das AD-Schema (nicht rückgängig zu machen, Schema-Admins), gibt den Computern der gewählten OUs das Recht, ihr Kennwort ins AD zu schreiben, und legt die GPO *DomainUpdate - LAPS* an (Sicherung im AD verschlüsselt, Wechsel alle 30 Tage, 16 Zeichen, nach Benutzung neu setzen und abmelden). Auf Windows 11 24H2 und Server 2025 legt Windows das Konto **WS_Admin selbst an** und verwaltet es (automatische Kontoverwaltung). Kennwort anzeigen bzw. sofort neu setzen: *LAPS: Stand / Kennwort anzeigen* – Kennwörter werden nie protokolliert. Ohne LAPS gibt es als Notlösung *lokales Konto WS_Admin anlegen* (eigenes Zufallskennwort je Gerät, nur einmal angezeigt, nicht gespeichert).
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
+
+## Neu in v5.3.0: Sicherheitsvorgaben bleiben editierbar und lassen sich erneut setzen
+
+- **Sicherheitsvorlagen** (Defender, Microsoft 365 Apps, Edge, Chrome) per GPO und lokal: Ihre Werte werden gespeichert (`Config\Sicherheitswerte.json`) und sind Maßstab für Prüfung und erneutes Setzen. Vorher galten nach dem Setzen wieder die Empfehlungen: eigene Werte erschienen als *abweichend*, der Vorschlag setzte sie auf die Empfehlung zurück, und bereits gesetzte Einstellungen ließen sich in der Oberfläche nicht mehr öffnen.
+- Neue Aktionen: *Markierte bearbeiten / erneut setzen*, *Alle bearbeiten / erneut setzen*, *Markierte: eigenen Wert entfernen*, *Eigene Werte anzeigen*; im Vorschlagsfenster Spalte *Quelle* und Knopf *Nur Werte merken*. Einstellungen mit eigenem Wert bleiben auch in einer niedrigeren Ebene sichtbar.
+- **Kennwortrichtlinie** (Domäne und lokal): Profil und Werte werden beim Setzen gemerkt; beim nächsten Öffnen sind sie Maßstab und Vorbelegung (*G = Ihre gespeicherten Werte*, Knopf *Meine gespeicherten Werte*).
+- Befehle: `Get-DUSecurityValue`, `Set-DUSecurityValue`, `Get-DUPasswordSaved`; `Set-DUGpoBaseline`/`Set-DULocalBaseline -Force` (erneut setzen) und `-NoSave`.
+- Korrektur: Einstellungen, deren Wertname selbst ein Pfad ist (DEF38 *Remotedesktop mstsc.exe zulassen*), werden jetzt unter dem richtigen Schlüssel gesetzt.
+- Update: bestehende Konfiguration und Daten bleiben unverändert; die neue Datei entsteht erst beim ersten Setzen bzw. Merken.
 
 ## Korrektur v5.1.3: Server-Cache lädt keine UUP-Teile mehr (403), Protokoll ohne Doppelzeilen
 

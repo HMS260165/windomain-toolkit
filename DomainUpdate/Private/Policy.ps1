@@ -312,6 +312,27 @@ function Get-DUPasswordBaseline([ValidateSet('Microsoft', 'BSI', 'Admins')][stri
     }
 }
 $script:DUPwdKeys = 'MinLength', 'Complexity', 'History', 'MaxAgeDays', 'MinAgeDays', 'LockoutThreshold', 'LockoutMinutes', 'ObservationMinutes'
+function Get-DUPasswordSaved {
+    <#
+    .SYNOPSIS  Zuletzt gesetzte Kennwortwerte (ab v5.3.0, Config\Sicherheitswerte.json): Profil (Microsoft/BSI/Eigene) und Werte.
+               -Area Kennwort = Domäne, LokalKennwort = dieser Computer. $null, wenn noch nichts gesetzt wurde.
+    .EXAMPLE   (Get-DUPasswordSaved).Werte
+    #>
+    [CmdletBinding()] param([ValidateSet('Kennwort', 'LokalKennwort')][string]$Area = 'Kennwort', [string]$ConfigPath, [hashtable]$Config)
+    $e = (Read-DUSecurityValueStore (Get-DUSecurityValueFile -Config $Config -ConfigPath $ConfigPath))[$Area]
+    if (-not ($e -is [hashtable]) -or -not ($e.Werte -is [hashtable])) { return $null }
+    $w = @{}; foreach ($k in $script:DUPwdKeys) { if ($e.Werte.ContainsKey($k) -and $null -ne $e.Werte[$k]) { $w[$k] = $(if ($k -eq 'Complexity') { [bool]$e.Werte[$k] } else { [int]$e.Werte[$k] }) } }
+    @{ Profil = [string]$e.Profil; Werte = $w; Am = [string]$e.Am; Von = [string]$e.Von }
+}
+function Save-DUPasswordSaved {
+    # merkt sich Profil und Werte der Kennwortrichtlinie (fehlende Werte bleiben wie zuletzt gespeichert)
+    param([ValidateSet('Kennwort', 'LokalKennwort')][string]$Area, [string]$Profil, [hashtable]$Werte, [hashtable]$Config)
+    $st = Read-DUSecurityValueStore (Get-DUSecurityValueFile -Config $Config)
+    $w = @{}; if ($st[$Area] -is [hashtable] -and $st[$Area].Werte -is [hashtable]) { foreach ($k in $st[$Area].Werte.Keys) { $w[$k] = $st[$Area].Werte[$k] } }
+    foreach ($k in $script:DUPwdKeys) { if ($Werte.ContainsKey($k) -and $null -ne $Werte[$k]) { $w[$k] = $(if ($k -eq 'Complexity') { [bool]$Werte[$k] } else { [int]$Werte[$k] }) } }
+    $st[$Area] = @{ Profil = $Profil; Werte = $w; Am = (Get-Date).ToString('yyyy-MM-dd HH:mm'); Von = "$env:USERDOMAIN\$env:USERNAME" }
+    try { Save-DUSecurityValueStore $st } catch { Write-DULog $_.Exception.Message 'WARN' }
+}
 function Get-DUPasswordCustomBaseline([hashtable]$Values) {
     # eigene Werte als Prüfmaßstab (fehlende Werte: Microsoft-Baseline) (testbar)
     $b = Get-DUPasswordBaseline Microsoft
@@ -330,12 +351,13 @@ function Test-DUPasswordValueInput {
 }
 function Read-DUPasswordPolicyValues {
     <#
-    .SYNOPSIS  Fragt die Kennwort-/Sperrwerte einzeln an der Konsole ab, vorbelegt mit den aktuellen Werten der Domäne (Enter = übernehmen).
-               Ergebnis als Hashtable für Test-DUPasswordPolicy -Values und Set-DUPasswordPolicy -Values.
+    .SYNOPSIS  Fragt die Kennwort-/Sperrwerte einzeln an der Konsole ab, vorbelegt mit den zuletzt gesetzten eigenen Werten, sonst mit den
+               aktuellen Werten der Domäne (Enter = übernehmen). Ergebnis als Hashtable für Test-DUPasswordPolicy -Values und Set-DUPasswordPolicy -Values.
     .EXAMPLE   $v = Read-DUPasswordPolicyValues; Test-DUPasswordPolicy -Values $v | Format-Table
     #>
-    [CmdletBinding()] param()
-    $cur = @(Get-DUPasswordPolicy | Where-Object Type -eq 'Domäne')[0]
+    [CmdletBinding()] param([hashtable]$Start, [switch]$Local)
+    $cur = if ($Local) { Get-DULocalPasswordPolicy } else { @(Get-DUPasswordPolicy | Where-Object Type -eq 'Domäne')[0] }
+    if (-not $Start) { $sv = Get-DUPasswordSaved -Area $(if ($Local) { 'LokalKennwort' } else { 'Kennwort' }); if ($sv) { $Start = $sv.Werte } }
     $ms = Get-DUPasswordBaseline Microsoft; $bsi = Get-DUPasswordBaseline BSI
     $q = [ordered]@{
         MinLength = 'Minimale Kennwortlänge (Zeichen; über 14 wird "Grenzwerte lockern" mitgesetzt)'
@@ -349,9 +371,9 @@ function Read-DUPasswordPolicyValues {
     while ($true) {
         $v = @{}
         foreach ($e in $q.GetEnumerator()) {
-            $k = $e.Key; $c = $cur.$k
+            $k = $e.Key; $c = if ($Start -and $Start.ContainsKey($k) -and $null -ne $Start[$k]) { $Start[$k] } else { $cur.$k }
             $show = { param($x) if ($k -eq 'Complexity') { if ($x) { 'J' } else { 'N' } } else { $x } }
-            $a = Read-Host "$($e.Value) [aktuell $(& $show $c); Microsoft $(& $show $ms[$k]); BSI $(& $show $bsi[$k])]"
+            $a = Read-Host "$($e.Value) [Enter = $(& $show $c); aktuell $(& $show $cur.$k); Microsoft $(& $show $ms[$k]); BSI $(& $show $bsi[$k])]"
             if (-not $a) { $v[$k] = $c; continue }
             if ($k -eq 'Complexity') { $v[$k] = ($a.Trim() -match '^(j|ja|y|yes|1|an)$') }
             elseif ($a.Trim() -match '^-?\d+$') { $v[$k] = [int]$a.Trim() }
@@ -387,7 +409,9 @@ function Test-DUPasswordPolicy {
     .EXAMPLE   Test-DUPasswordPolicy -Profile BSI | Format-Table Richtlinie, Einstellung, Ist, Empfehlung, Bewertung -Wrap
     #>
     [CmdletBinding()] param([ValidateSet('Microsoft', 'BSI', 'Eigene')][string]$Profile = 'Microsoft', [hashtable]$Values)
-    if ($Values) { $Profile = 'Eigene' } elseif ($Profile -eq 'Eigene') { throw 'Für -Profile Eigene bitte -Values angeben (z. B. @{ MinLength = 12; LockoutThreshold = 10 }).' }
+    # -Profile Eigene ohne -Values: die zuletzt gesetzten eigenen Werte (Config\Sicherheitswerte.json)
+    if (-not $Values -and $Profile -eq 'Eigene') { $sv = Get-DUPasswordSaved -Area Kennwort; if ($sv -and $sv.Werte.Count) { $Values = $sv.Werte } }
+    if ($Values) { $Profile = 'Eigene' } elseif ($Profile -eq 'Eigene') { throw 'Noch keine eigenen Werte gespeichert: bitte -Values angeben (z. B. @{ MinLength = 12; LockoutThreshold = 10 }).' }
     $pol = @(Get-DUPasswordPolicy)
     foreach ($p in $pol) { Test-DUPasswordPolicyValues $p $(if ($p.Type -eq 'PSO' -and $p.Name -match '(?i)admin') { Get-DUPasswordBaseline Admins } elseif ($Values) { Get-DUPasswordCustomBaseline $Values } else { Get-DUPasswordBaseline $Profile }) }
     $ctx = Get-DUAdContext
@@ -467,11 +491,14 @@ function Set-DUPasswordPolicy {
     }
     $preview = if ($r.Changes) { ($r.Changes | ForEach-Object { "$($_.Key): $($_.Old) -> $($_.New)" }) -join '; ' } else { 'keine Änderung' }
     Write-DULog "Kennwortrichtlinie Vorschau: $preview"
-    if (-not $r.Changes) { return [pscustomobject]@{ Changed = $false; Preview = $preview } }
+    # Werte merken (Maßstab für die nächste Prüfung, Vorbelegung beim erneuten Setzen)
+    $remember = { Save-DUPasswordSaved -Area Kennwort -Profil $(if ($Profile -and -not $Values) { $Profile } else { 'Eigene' }) -Werte $v -Config $cfg }
+    if (-not $r.Changes) { if (-not $WhatIfPreference) { & $remember }; return [pscustomobject]@{ Changed = $false; Preview = $preview } }
     if (-not $PSCmdlet.ShouldProcess('Default Domain Policy', "Kennwortrichtlinie ändern: $preview")) { return [pscustomobject]@{ Changed = $false; Preview = $preview } }
     $bk = $null; try { $bk = Backup-DUGpo -Name $gpo.Name -Comment 'vor Kennwortrichtlinie' -Config $cfg } catch { throw "Sicherung der Default Domain Policy fehlgeschlagen - keine Änderung ($($_.Exception.Message))" }
     New-Item -ItemType Directory -Path (Split-Path $inf) -Force | Out-Null
     [IO.File]::WriteAllText($inf, $r.Text, [Text.Encoding]::Unicode)
+    & $remember
     $ver = Update-DUGpoVersion -Gpo $gpo
     if (Get-Module -ListAvailable ActiveDirectory) {
         try {

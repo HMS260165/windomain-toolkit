@@ -123,13 +123,112 @@ function Get-DUGpoBaseline {
     .SYNOPSIS  Empfohlene GPO-Einstellungen für Defender, Microsoft 365 Apps, Edge, Chrome - mit Begründung und Herstellerlink.
     .EXAMPLE   Get-DUGpoBaseline -Product Edge -Level Empfohlen | Format-Table Id, Name, Data, Doc
     #>
-    [CmdletBinding()] param([ValidateSet('Defender', 'Office', 'Edge', 'Chrome')][string[]]$Product, [ValidateSet('Basis', 'Empfohlen', 'Streng')][string]$Level = 'Empfohlen', [string[]]$Id)
+    [CmdletBinding()] param([ValidateSet('Defender', 'Office', 'Edge', 'Chrome')][string[]]$Product, [ValidateSet('Basis', 'Empfohlen', 'Streng')][string]$Level = 'Empfohlen', [string[]]$Id,
+                            [ValidateSet('Gpo', 'Lokal')][string]$Area = 'Gpo', [switch]$NoCustom, [hashtable]$Own, [string]$ConfigPath, [hashtable]$Config)
+    # eigene Werte (ab v5.3.0): ersetzen die Empfehlung als Soll; Einstellungen mit eigenem Wert gehören unabhängig von der Ebene dazu
+    if ($NoCustom) { $Own = @{} } elseif ($null -eq $Own) { $Own = @{}; try { $Own = (Read-DUSecurityValueStore (Get-DUSecurityValueFile -Config $Config -ConfigPath $ConfigPath))[$Area] } catch { Write-DULog "Eigene Sicherheitswerte: $($_.Exception.Message)" 'WARN' } }
     foreach ($x in @(Get-DUGpoBaselineSettings)) {
         if ($Product -and $x.Product -notin $Product) { continue }
-        if ($Id) { if ($x.Id -notin $Id) { continue } } elseif ($script:DULevelRank[$x.Level] -gt $script:DULevelRank[$Level]) { continue }
+        $mine = $Own[[string]$x.Id]
+        if ($Id) { if ($x.Id -notin $Id) { continue } } elseif ($script:DULevelRank[$x.Level] -gt $script:DULevelRank[$Level] -and -not $mine) { continue }
         $d = if ($Level -eq 'Streng' -and $null -ne $x.DataStreng) { $x.DataStreng } else { $x.Data }
-        $x | Select-Object *, @{ n = 'Soll'; e = { $d } }
+        $ow = if ($mine) { [string]$mine.Wert } else { $null }
+        $x | Select-Object *, @{ n = 'Soll'; e = { if ($null -ne $ow) { $ow } else { $d } } }, @{ n = 'Empfohlen'; e = { $d } }, @{ n = 'EigenerWert'; e = { $ow } },
+            @{ n = 'Quelle'; e = { if ($null -ne $ow -and $ow -ne [string]$d) { 'eigener Wert' } else { 'Empfehlung' } } }
     }
+}
+# ------------------------------ Eigene Werte (ab v5.3.0) ------------------------------
+# Config\Sicherheitswerte.json: eigene Werte der Sicherheitsvorlagen (Gpo = per GPO, Lokal = dieser Computer) und der Kennwortrichtlinie
+# (Kennwort = Domäne, LokalKennwort = dieser Computer). Wird nie mit ausgeliefert und bei Updates nie überschrieben (Migration sichert sie mit).
+# Eigene Werte sind der Maßstab für Prüfung und erneutes Setzen; "Auf Empfehlung zurück" entfernt sie wieder.
+$script:DUSecAreas = 'Gpo', 'Lokal'
+function ConvertTo-DUHashtable($o) {
+    # JSON-Objekt (PSCustomObject) -> Hashtable, rekursiv (PS 5.1 kennt ConvertFrom-Json -AsHashtable nicht) (testbar)
+    if ($null -eq $o) { return $null }
+    if ($o -is [System.Management.Automation.PSCustomObject]) { $h = @{}; foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = ConvertTo-DUHashtable $p.Value }; return $h }
+    if ($o -is [array]) { return ,@($o | ForEach-Object { ConvertTo-DUHashtable $_ }) }
+    $o
+}
+function Get-DUSecurityValueFile {
+    param([hashtable]$Config, [string]$ConfigPath)
+    $dir = if ($Config -and $Config._ConfigDir) { $Config._ConfigDir } elseif ($ConfigPath) { Split-Path $ConfigPath } else { Join-Path $script:ModuleRoot 'Config' }
+    Join-Path $dir 'Sicherheitswerte.json'
+}
+function Read-DUSecurityValueStore([string]$Path) {
+    # liefert immer alle Bereiche; eine unlesbare Datei wird NIE überschrieben (_Broken)
+    $s = @{ Version = 1; Gpo = @{}; Lokal = @{}; Kennwort = $null; LokalKennwort = $null; _Path = $Path; _Broken = $false }
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return $s }
+    try { $j = ConvertTo-DUHashtable (Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json) }
+    catch { $s._Broken = $true; Write-DULog "Eigene Sicherheitswerte nicht lesbar ($Path): $($_.Exception.Message) - Datei bleibt unverändert, bitte prüfen." 'WARN'; return $s }
+    if ($j -is [hashtable]) { foreach ($k in $j.Keys) { if ($k -in $script:DUSecAreas) { if ($j[$k] -is [hashtable]) { $s[$k] = $j[$k] } } elseif ($k -notlike '_*') { $s[$k] = $j[$k] } } }
+    $s
+}
+function Save-DUSecurityValueStore([hashtable]$Store) {
+    if ($Store._Broken) { throw "Eigene Sicherheitswerte: '$($Store._Path)' ist nicht lesbar und wird nicht überschrieben. Bitte Datei prüfen oder umbenennen." }
+    $out = [ordered]@{}; foreach ($k in @($Store.Keys | Sort-Object)) { if ($k -notlike '_*') { $out[$k] = $Store[$k] } }
+    $dir = Split-Path $Store._Path; if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    if (Test-Path -LiteralPath $Store._Path) { Copy-Item -LiteralPath $Store._Path -Destination "$($Store._Path).bak" -Force }
+    $tmp = "$($Store._Path).tmp"
+    [IO.File]::WriteAllText($tmp, ($out | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($true)))
+    Move-Item -LiteralPath $tmp -Destination $Store._Path -Force
+}
+function Test-DUOwnValueNeeded($Setting, $Value) {
+    # eigener Wert nötig, wenn er von der Empfehlung abweicht (bei zwei Empfehlungen - Empfohlen/Streng - von einer davon) (testbar)
+    $v = ([string]$Value).Trim()
+    ($v -ne [string]$Setting.Data) -or ($null -ne $Setting.DataStreng -and $v -ne [string]$Setting.DataStreng)
+}
+function Update-DUOwnBaselineValues {
+    # merkt sich eigene Werte (Id -> Wert); gleich Empfehlung = eigener Wert entfällt. Liefert die Zahl der Änderungen.
+    param([ValidateSet('Gpo', 'Lokal')][string]$Area, [hashtable]$Values, [string[]]$Remove, [string]$GpoName, [hashtable]$Config, [string]$ConfigPath)
+    $st = Read-DUSecurityValueStore (Get-DUSecurityValueFile -Config $Config -ConfigPath $ConfigPath)
+    $all = @{}; foreach ($x in @(Get-DUGpoBaselineSettings)) { $all[[string]$x.Id] = $x }
+    $n = 0; $who = "$env:USERDOMAIN\$env:USERNAME"; $now = (Get-Date).ToString('yyyy-MM-dd HH:mm')
+    foreach ($id in @($Remove)) { if ($id -and $st[$Area].ContainsKey([string]$id)) { $st[$Area].Remove([string]$id); $n++ } }
+    if ($Values) {
+        foreach ($id in @($Values.Keys)) {
+            $x = $all[[string]$id]; if (-not $x) { throw "Unbekannte Einstellung '$id'." }
+            $v = ([string]$Values[$id]).Trim(); $err = Test-DUGpoValueInput -Type $x.Type -Value $v; if ($err) { throw "$($x.Name): $err" }
+            $old = $st[$Area][[string]$id]
+            if (Test-DUOwnValueNeeded $x $v) {
+                if (-not $old -or [string]$old.Wert -ne $v -or ($GpoName -and [string]$old.Gpo -ne $GpoName)) {
+                    $e = @{ Wert = $v; Produkt = $x.Product; Einstellung = $x.Name; Am = $now; Von = $who }; if ($GpoName) { $e.Gpo = $GpoName } elseif ($old -and $old.Gpo) { $e.Gpo = $old.Gpo }
+                    $st[$Area][[string]$id] = $e; $n++ }
+            } elseif ($old) { $st[$Area].Remove([string]$id); $n++ }
+        }
+    }
+    if ($n) { Save-DUSecurityValueStore $st; Write-DULog "Eigene Sicherheitswerte ($Area): $n Änderung(en) gespeichert in $($st._Path)" 'OK' }
+    $n
+}
+function Get-DUSecurityValue {
+    <#
+    .SYNOPSIS  Zeigt die eigenen Werte der Sicherheitsvorlagen (statt der Empfehlung), gespeichert in Config\Sicherheitswerte.json.
+               -Area Gpo = Vorlagen per GPO (Domäne), Lokal = Vorlagen auf diesem Computer.
+    .EXAMPLE   Get-DUSecurityValue | Format-Table Id, Produkt, Einstellung, Wert, Empfohlen, Am
+    #>
+    [CmdletBinding()] param([ValidateSet('Gpo', 'Lokal')][string]$Area = 'Gpo', [string]$ConfigPath, [hashtable]$Config)
+    $st = Read-DUSecurityValueStore (Get-DUSecurityValueFile -Config $Config -ConfigPath $ConfigPath)
+    $all = @{}; foreach ($x in @(Get-DUGpoBaselineSettings)) { $all[[string]$x.Id] = $x }
+    foreach ($id in @($st[$Area].Keys | Sort-Object)) { $e = $st[$Area][$id]; $x = $all[$id]
+        [pscustomobject]@{ Bereich = $Area; Id = $id; Product = $(if ($x) { $x.Product } else { $e.Produkt }); Produkt = $(if ($x) { $script:DUGpoProducts[$x.Product].Label } else { $e.Produkt })
+            Einstellung = $(if ($x) { $x.Name } else { "$($e.Einstellung) (in dieser Version nicht mehr enthalten)" }); Wert = [string]$e.Wert
+            Empfohlen = $(if ($x) { if ($null -ne $x.DataStreng) { "$($x.Data) (Streng: $($x.DataStreng))" } else { [string]$x.Data } }); Gpo = [string]$e.Gpo; Am = [string]$e.Am; Von = [string]$e.Von }
+    }
+}
+function Set-DUSecurityValue {
+    <#
+    .SYNOPSIS  Eigenen Wert einer Sicherheitsvorlage festlegen oder entfernen (nur gespeichert, setzt NICHTS in GPO/Registrierung).
+               Gesetzt wird danach mit Set-DUGpoBaseline bzw. Set-DULocalBaseline - dann mit den eigenen Werten.
+    .EXAMPLE   Set-DUSecurityValue -Id DEF31 -Value 30                 # Erweiterte Cloudprüfung 30 statt 50 Sekunden
+    .EXAMPLE   Set-DUSecurityValue -Id DEF31 -Reset                    # wieder Empfehlung
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param([Parameter(Mandatory)][string[]]$Id, [string]$Value, [switch]$Reset, [ValidateSet('Gpo', 'Lokal')][string]$Area = 'Gpo', [string]$ConfigPath, [hashtable]$Config)
+    if (-not $Reset -and -not $PSBoundParameters.ContainsKey('Value')) { throw 'Bitte -Value angeben (oder -Reset für die Empfehlung).' }
+    $txt = if ($Reset) { "eigene Werte entfernen (wieder Empfehlung): $($Id -join ', ')" } else { "eigener Wert '$Value' für $($Id -join ', ')" }
+    if (-not $PSCmdlet.ShouldProcess((Get-DUSecurityValueFile -Config $Config -ConfigPath $ConfigPath), $txt)) { return }
+    if ($Reset) { $null = Update-DUOwnBaselineValues -Area $Area -Remove $Id -Config $Config -ConfigPath $ConfigPath }
+    else { $h = @{}; foreach ($i in $Id) { $h[$i] = $Value }; $null = Update-DUOwnBaselineValues -Area $Area -Values $h -Config $Config -ConfigPath $ConfigPath }
+    Get-DUSecurityValue -Area $Area -Config $Config -ConfigPath $ConfigPath | Where-Object { $_.Id -in $Id }
 }
 # ------------------------------ Registry.pol lesen ------------------------------
 function ConvertFrom-DURegistryPol {
@@ -178,19 +277,22 @@ function Compare-DUGpoBaseline {
         $ist = @($hit | ForEach-Object { [string]$_.Data } | Sort-Object -Unique)
         $state = if (-not $hit) { 'fehlt' } elseif ($ist.Count -eq 1 -and $ist[0] -eq [string]$b.Soll) { 'OK' } elseif ($ist -contains [string]$b.Soll) { 'widersprüchlich' } else { 'abweichend' }
         [pscustomobject]@{ Ampel = @{ OK = 'Grün'; fehlt = 'Info'; abweichend = 'Gelb'; 'widersprüchlich' = 'Gelb' }[$state]; Status = $state
-            Produkt = $script:DUGpoProducts[$b.Product].Label; Product = $b.Product; Id = $b.Id; Ebene = $b.Level; Einstellung = $b.Name; Soll = [string]$b.Soll; Ist = $(if ($hit) { $ist -join ' / ' } else { '(nicht gesetzt)' })
-            GPO = (@($hit | ForEach-Object GpoName | Sort-Object -Unique) -join '; '); Begruendung = $b.Why; Doku = $b.Doc; Schluessel = "$($b.Key)\$($b.ValueName)"; Typ = $b.Type }
+            Produkt = $script:DUGpoProducts[$b.Product].Label; Product = $b.Product; Id = $b.Id; Ebene = $b.Level; Einstellung = $b.Name; Soll = [string]$b.Soll
+            Empfohlen = $(if ($null -ne $b.Empfohlen) { [string]$b.Empfohlen } else { [string]$b.Soll }); Quelle = $(if ($null -ne $b.Empfohlen -and [string]$b.Soll -ne [string]$b.Empfohlen) { 'eigener Wert' } else { 'Empfehlung' }); Ist = $(if ($hit) { $ist -join ' / ' } else { '(nicht gesetzt)' })
+            GPO = (@($hit | ForEach-Object GpoName | Sort-Object -Unique) -join '; '); Begruendung = $b.Why; Doku = $b.Doc; Schluessel = "$($b.Key)\$($b.ValueName)"; Typ = $b.Type; RegKey = $b.Key; RegName = $b.ValueName }
     }
 }
 function Test-DUGpoBaseline {
     <#
     .SYNOPSIS  Prüft, welche empfohlenen Einstellungen (Defender, Microsoft 365 Apps, Edge, Chrome) bereits in IRGENDEINER GPO gesetzt sind,
                abweichen oder fehlen. Mit Begründung und Herstellerlink je Einstellung. Ohne RSAT.
-    .EXAMPLE   Test-DUGpoBaseline -Level Empfohlen | Format-Table Produkt, Einstellung, Status, Ist, Soll, GPO
+               Eigene Werte (Config\Sicherheitswerte.json) sind der Maßstab statt der Empfehlung (Spalte Quelle); -NoCustom prüft nur gegen die Empfehlung.
+    .EXAMPLE   Test-DUGpoBaseline -Level Empfohlen | Format-Table Produkt, Einstellung, Status, Ist, Soll, Quelle, GPO
     #>
-    [CmdletBinding()] param([ValidateSet('Defender', 'Office', 'Edge', 'Chrome')][string[]]$Product, [ValidateSet('Basis', 'Empfohlen', 'Streng')][string]$Level = 'Empfohlen')
+    [CmdletBinding()] param([ValidateSet('Defender', 'Office', 'Edge', 'Chrome')][string[]]$Product, [ValidateSet('Basis', 'Empfohlen', 'Streng')][string]$Level = 'Empfohlen',
+                            [switch]$NoCustom, [string]$ConfigPath, [hashtable]$Config)
     # Parameter nur übergeben, wenn gesetzt (Windows PowerShell 5.1 lehnt NULL bei ValidateSet ab)
-    $ga = @{ Level = $Level }; if ($Product) { $ga.Product = $Product }
+    $ga = @{ Level = $Level; NoCustom = $NoCustom }; if ($Product) { $ga.Product = $Product }; if ($Config) { $ga.Config = $Config } elseif ($ConfigPath) { $ga.ConfigPath = $ConfigPath }
     $bl = @(Get-DUGpoBaseline @ga)
     $pref = @(foreach ($p in @($bl.Product | Sort-Object -Unique)) { $script:DUGpoProducts[$p].Prefix -split '\|' })
     Compare-DUGpoBaseline -Baseline $bl -Values @(Get-DUGpoRegistryValue -KeyPrefix $pref)
@@ -214,23 +316,28 @@ function Set-DUGpoBaseline {
                des Produkts enthält, sonst 'DomainUpdate - <Produkt>' (wird angelegt und mit der Domäne verknüpft). Vorher Backup-GPO.
     .EXAMPLE   Set-DUGpoBaseline -Product Edge -Level Empfohlen -WhatIf
     .EXAMPLE   Set-DUGpoBaseline -Product Defender -Id DEF01, DEF02 -GpoName 'Virenschutz'
+    .EXAMPLE   Set-DUGpoBaseline -Product Defender -Id DEF31 -Values @{ DEF31 = 30 }   # eigener Wert, wird gemerkt (Config\Sicherheitswerte.json)
+    .EXAMPLE   Set-DUGpoBaseline -Product Edge -Force                                  # alles erneut schreiben (mit den eigenen Werten)
+    .NOTES     Eigene Werte (-Values) werden gespeichert und sind danach Maßstab für Prüfung und erneutes Setzen. -NoSave = nur dieses Mal.
+               -Force schreibt auch Einstellungen, die schon passen (z. B. nachdem jemand die GPO von Hand geändert hat).
     #>
     [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'High')]
     param([Parameter(Mandatory)][ValidateSet('Defender', 'Office', 'Edge', 'Chrome')][string]$Product, [ValidateSet('Basis', 'Empfohlen', 'Streng')][string]$Level = 'Empfohlen',
-          [string[]]$Id, [string]$GpoName, [string]$LinkTo, [switch]$OnlyMissing, [hashtable]$Values, [string]$ConfigPath, [hashtable]$Config)
+          [string[]]$Id, [string]$GpoName, [string]$LinkTo, [switch]$OnlyMissing, [hashtable]$Values, [switch]$Force, [switch]$NoSave, [string]$ConfigPath, [hashtable]$Config)
     $cfg = Get-DUConfigOrDefault $Config $ConfigPath
     $vals = @(Get-DUGpoRegistryValue -KeyPrefix ($script:DUGpoProducts[$Product].Prefix -split '\|'))
-    $ga = @{ Product = $Product; Level = $Level }; if ($Id) { $ga.Id = $Id }
+    $ga = @{ Product = $Product; Level = $Level; Config = $cfg }; if ($Id) { $ga.Id = $Id }
     $base = @(Get-DUGpoBaseline @ga)
     # eigene Werte je Einstellung (Id -> Wert), z. B. aus dem Vorschlagsfenster
-    if ($Values) { foreach ($b in $base) { if ($Values.ContainsKey([string]$b.Id)) { $nv = $Values[[string]$b.Id]; $err = Test-DUGpoValueInput -Type $b.Type -Value $nv; if ($err) { throw "$($b.Name): $err" }; $b.Soll = $nv } } }
+    if ($Values) { foreach ($b in $base) { if ($Values.ContainsKey([string]$b.Id)) { $nv = ([string]$Values[[string]$b.Id]).Trim(); $err = Test-DUGpoValueInput -Type $b.Type -Value $nv; if ($err) { throw "$($b.Name): $err" }; $b.Soll = $nv } } }
     $cmp = @(Compare-DUGpoBaseline -Baseline $base -Values $vals)
-    $todo = @($cmp | Where-Object { -not $OnlyMissing -or $_.Status -eq 'fehlt' } | Where-Object { $_.Status -ne 'OK' })
-    if (-not $todo) { Write-DULog "$($script:DUGpoProducts[$Product].Label): alle gewählten Einstellungen sind bereits gesetzt." 'OK'; return }
+    $todo = @($cmp | Where-Object { -not $OnlyMissing -or $_.Status -eq 'fehlt' } | Where-Object { $Force -or $_.Status -ne 'OK' })
+    $save = { if ($Values -and -not $NoSave -and -not $WhatIfPreference) { $own = @{}; foreach ($b in $base) { if ($Values.ContainsKey([string]$b.Id)) { $own[[string]$b.Id] = [string]$b.Soll } }; $null = Update-DUOwnBaselineValues -Area Gpo -Values $own -GpoName $GpoName -Config $cfg } }
+    if (-not $todo) { & $save; Write-DULog "$($script:DUGpoProducts[$Product].Label): alle gewählten Einstellungen sind bereits gesetzt." 'OK'; return }
     if (-not $GpoName) { $GpoName = Get-DUGpoBaselineTarget -Product $Product -Values $vals }
     $gpo = @(Get-DUGpo -Name $GpoName)[0]
     if (-not $LinkTo) { $LinkTo = (Get-DUAdContext).Dn }
-    $preview = @($todo | ForEach-Object { "$($_.Einstellung): $($_.Ist) -> $($_.Soll)" })
+    $preview = @($todo | ForEach-Object { "$($_.Einstellung): $($_.Ist) -> $($_.Soll)$(if ($_.Quelle -eq 'eigener Wert') { ' (eigener Wert)' })$(if ($_.Status -eq 'OK') { ' (erneut)' })" })
     $other = @($todo | Where-Object { $_.GPO -and $_.GPO -notmatch [regex]::Escape($GpoName) })
     $warn = if ($other) { " Hinweis: $($other.Count) Einstellung(en) sind in anderen GPOs anders gesetzt ($((@($other.GPO | Sort-Object -Unique)) -join ', ')) - es gewinnt die GPO mit der höheren Priorität." } else { '' }
     Write-DULog "Vorlage $($script:DUGpoProducts[$Product].Label) ($Level) in GPO '$GpoName'$(if (-not $gpo) { ' (neu)' }): $($preview -join '; ')$warn"
@@ -245,9 +352,11 @@ function Set-DUGpoBaseline {
         try { Backup-DUGpo -Name $GpoName -Comment "vor Vorlage $Product" -Config $cfg | Out-Null } catch { throw "Sicherung fehlgeschlagen - keine Änderung ($($_.Exception.Message))" }
         if (($hasUser -and $gpo.Status -in 'Benutzer aus', 'alles aus') -or ($hasMachine -and $gpo.Status -in 'Computer aus', 'alles aus')) { Write-DULog "GPO '$GpoName' hat den betroffenen Teil deaktiviert (Status: $($gpo.Status)) - Einstellungen werden geschrieben, wirken aber erst nach Aktivieren." 'WARN' }
     }
+    & $save
     $n = 0
     foreach ($t in $todo) {
-        $key = Split-Path $t.Schluessel -Parent; $vn = Split-Path $t.Schluessel -Leaf
+        # Schlüssel und Wertname getrennt (Wertnamen können selbst Pfade sein, z. B. DEF38 C:\Windows\System32\mstsc.exe)
+        $key = if ($t.RegKey) { $t.RegKey } else { Split-Path $t.Schluessel -Parent }; $vn = if ($t.RegName) { $t.RegName } else { Split-Path $t.Schluessel -Leaf }
         $v = if ($t.Typ -eq 'DWord') { [int]$t.Soll } else { [string]$t.Soll }
         try { Set-GPRegistryValue -Name $GpoName -Key $key -ValueName $vn -Type $t.Typ -Value $v -ErrorAction Stop | Out-Null; $n++ } catch { Write-DULog "$($t.Einstellung): $($_.Exception.Message)" 'ERROR' }
     }

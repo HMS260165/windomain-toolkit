@@ -1,6 +1,6 @@
 ﻿@{
     RootModule        = 'DomainUpdate.psm1'
-    ModuleVersion     = '5.2.2'
+    ModuleVersion     = '5.3.0'
     GUID              = '3f6c2a9e-8d41-4b7a-9c1e-5a2d7e0b4f13'
     Author            = 'Sachverständigenbüro Schulte'
     CompanyName       = 'Sachverständigenbüro Schulte'
@@ -20,7 +20,7 @@
                           'Export-DUMacTable', 'Import-DUMacTable', 'Get-DUSystemInfo', 'Export-DUSystemReport', 'Export-DUSystemData', 'Find-DUSoftware', 'Install-DUSoftware', 'Uninstall-DUSoftware', 'Install-DURsatTools',
                           'Get-DUDomainDoc', 'Invoke-DUNetworkScan', 'Export-DUDomainDoc', 'Invoke-DUMigration',
                           'Set-DUComputerCredential', 'Get-DUComputerCredential', 'Remove-DUComputerCredential', 'Add-DUTrustedHost', 'Get-DUWebUrl', 'Send-DUMessage', 'Get-DUWarrantyUrl', 'Get-DUSecurityStatus', 'Export-DUSecurityReport', 'Get-DUKnownDevice', 'Set-DUKnownDevice', 'Invoke-DUDocumentationRun', 'Register-DUDocSchedule', 'Unregister-DUDocSchedule', 'Update-DUOuiList',
-                          'Get-DUGpo', 'Show-DUGpoReport', 'Edit-DUGpo', 'Backup-DUGpo', 'Get-DUGpoBackup', 'Restore-DUGpo', 'New-DUGpo', 'Set-DUGpoLink', 'Set-DUGpoStatus', 'Copy-DUGpo', 'Remove-DUGpo', 'Get-DUGpoBaseline', 'Get-DUGpoRegistryValue', 'Test-DUGpoBaseline', 'Set-DUGpoBaseline', 'Test-DUAdmxStore', 'Install-DUAdmx', 'Get-DUTeamViewerId', 'Get-DUTeamViewerExe', 'Get-DUPasswordPolicy', 'Test-DUPasswordPolicy', 'Set-DUPasswordPolicy', 'Read-DUPasswordPolicyValues', 'New-DUPasswordPso', 'Set-DUPasswordPso', 'Get-DUDriveMap', 'New-DUDriveMap', 'Set-DUDriveMap', 'Remove-DUDriveMap', 'Get-DUMapGpoSuggestion', 'Get-DUShareInventory', 'Get-DUDriveSuggestion', 'Export-DUPolicyReport',
+                          'Get-DUGpo', 'Show-DUGpoReport', 'Edit-DUGpo', 'Backup-DUGpo', 'Get-DUGpoBackup', 'Restore-DUGpo', 'New-DUGpo', 'Set-DUGpoLink', 'Set-DUGpoStatus', 'Copy-DUGpo', 'Remove-DUGpo', 'Get-DUGpoBaseline', 'Get-DUGpoRegistryValue', 'Test-DUGpoBaseline', 'Set-DUGpoBaseline', 'Get-DUSecurityValue', 'Set-DUSecurityValue', 'Get-DUPasswordSaved', 'Test-DUAdmxStore', 'Install-DUAdmx', 'Get-DUTeamViewerId', 'Get-DUTeamViewerExe', 'Get-DUPasswordPolicy', 'Test-DUPasswordPolicy', 'Set-DUPasswordPolicy', 'Read-DUPasswordPolicyValues', 'New-DUPasswordPso', 'Set-DUPasswordPso', 'Get-DUDriveMap', 'New-DUDriveMap', 'Set-DUDriveMap', 'Remove-DUDriveMap', 'Get-DUMapGpoSuggestion', 'Get-DUShareInventory', 'Get-DUDriveSuggestion', 'Export-DUPolicyReport',
                           'Get-DUUser', 'Get-DUGroup', 'Get-DUOrganizationalUnit', 'New-DUUser', 'New-DUHomeFolder', 'Set-DUUser', 'New-DUGroup', 'Set-DUGroupMember', 'Copy-DUGroupMembership', 'New-DUUserShare', 'Get-DUFolderRedirection', 'New-DUFolderRedirection',
                           'Get-DUPrintServer', 'Get-DUPrinterInventory', 'Get-DUPrinter', 'Add-DUPrinter', 'Set-DUPrinter', 'Remove-DUPrinter', 'Install-DUPrinterDriver', 'Get-DUPrinterMap', 'New-DUPrinterMap', 'Set-DUPrinterMap', 'Remove-DUPrinterMap', 'Export-DUPrinterReport',
                           'Get-DUAdHealth', 'Get-DUAdHealthData', 'Invoke-DUAdHealthFix', 'Get-DUAdHealthFixPlan', 'Get-DUAdHealthScript', 'Export-DUAdHealthReport',
