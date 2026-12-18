@@ -1020,6 +1020,9 @@ try {
 catch { Out-RunLog "FEHLER: Hintergrundprozess: $($_.Exception.Message)" }
 '@
 
+# Zwischenstände einer Zeile im Tab 'Ausstehende Updates' (werden laufend ersetzt, Ergebnisse nicht)
+$script:RunningResultPattern = '^(wartet|läuft|sucht Updates|Inventar|lädt herunter|installiert \d+ %|installiert …|hängt\?|dauert|fertig, Ergebnis folgt)'
+
 function Invoke-RunMessage([string]$msg) {
     Add-Log $msg
     if ($msg -match 'Reports: (.+)$') { $state.ReportDir = $Matches[1].Trim() }
@@ -1031,7 +1034,9 @@ function Invoke-RunMessage([string]$msg) {
         $hint = $Matches[2].Trim(); $c = Find-Client $Matches[1]
         if ($c) { $c.Info = "Achtung: $hint" }
         $short = ($Matches[1] -split '\.')[0]
-        foreach ($p in @($pending | Where-Object { $_.Computer -eq $short -and $_.Result -match 'wartet|läuft|lädt|installiert|hängt' })) { $p.Result = "hängt? $($hint -replace '^seit (\d+) min keine Änderung – ', '($1 min) ')" }
+        # Windows arbeitet nachweislich (TiWorker/Download) -> "dauert", sonst "hängt?"
+        $word = if ($hint -match 'Windows installiert noch|Download läuft|anderer Installer läuft') { 'dauert' } else { 'hängt?' }
+        foreach ($p in @($pending | Where-Object { $_.Computer -eq $short -and $_.Result -match $script:RunningResultPattern })) { $p.Result = "$word $($hint -replace '^seit (\d+) min keine Änderung – ', '($1 min) ')" }
     }
     elseif ($msg -match '\] (\S+) : Aktivität \| (.+)$') {
         $c = Find-Client $Matches[1]
@@ -1059,16 +1064,24 @@ function Invoke-RunMessage([string]$msg) {
         $c = Find-Client $Matches[1]
         if ($c) { $c.Info = $text }
         $short = ($Matches[1] -split '\.')[0]
-        foreach ($p in @($pending | Where-Object { $_.Computer -eq $short -and $_.Result -in 'wartet …', 'läuft …' })) {
-            $p.Result = 'läuft …'
-            if (($p.Name -and $text.Contains($p.Name)) -or ($p.Id -and $text.Contains($p.Id)) -or ($p.Key -and $text.Contains($p.Key))) {
-                $min = if ($text -match '^läuft seit (\d+) min') { " ($($Matches[1]) min)" } else { '' }
-                if ($text -match 'Download (\d+) % \((\d+)/(\d+) MB\)') { $p.Result = "lädt herunter $($Matches[1]) % ($($Matches[2])/$($Matches[3]) MB)" }
+        # Zwischenstände (wartet/läuft/sucht/lädt/installiert/hängt?) laufend ersetzen; nur echte Ergebnisse bleiben stehen.
+        # Vorher blieb eine Zeile nach "sucht Updates …" für den ganzen Lauf auf diesem Text stehen.
+        foreach ($p in @($pending | Where-Object { $_.Computer -eq $short -and $_.Result -match $script:RunningResultPattern })) {
+            $min = if ($text -match '^läuft seit (\d+) min') { " ($($Matches[1]) min)" } else { '' }
+            if ($text -match 'Worker fertig') { $p.Result = 'fertig, Ergebnis folgt …' }
+            elseif (($p.Name -and $text.Contains($p.Name)) -or ($p.Id -and $text.Contains($p.Id)) -or ($p.Key -and $text.Contains($p.Key))) {
+                if ($text -match 'Download (\d+) % \((\d+)/(\d+) MB\)') { $p.Result = "lädt herunter $($Matches[1]) % ($($Matches[2])/$($Matches[3]) MB)$min" }
+                elseif ($text -match 'Download (\d+) MB geladen') { $p.Result = "lädt herunter ($($Matches[1]) MB)$min" }
+                elseif ($text -match 'Download (\d+) %') { $p.Result = "lädt herunter $($Matches[1]) %$min" }
                 elseif ($text -match 'Download') { $p.Result = "lädt herunter …$min" }
+                elseif ($text -match 'Installation (\d+) %') { $p.Result = "installiert $($Matches[1]) %$min" }
+                elseif ($text -match 'wartet auf andere Installation') { $p.Result = "wartet auf andere Installation …$min" }
                 elseif ($text -match 'Installation|winget') { $p.Result = "installiert …$min" }
             }
             elseif ($text -match 'Suche') { $p.Result = 'sucht Updates …' }
             elseif ($text -match 'Inventar') { $p.Result = 'Inventar …' }
+            elseif ($text -match '\[\d+%\] (WU \d+/\d+|winget|Chocolatey)') { $p.Result = "wartet (anderes Paket läuft) …$min" }
+            else { $p.Result = 'läuft …' }
         }
     }
 }
@@ -1205,7 +1218,7 @@ $onUpdateDone = {
         }
         if ($s.Status -in 'Busy', 'Unreachable') {
             $short = ($s.ComputerName -split '\.')[0]
-            foreach ($p in @($pending | Where-Object { $_.Computer -eq $short -and $_.Result -in 'wartet …', 'läuft …' })) {
+            foreach ($p in @($pending | Where-Object { $_.Computer -eq $short -and $_.Result -match $script:RunningResultPattern })) {
                 $p.Result = if ($s.Status -eq 'Busy') { "ausgelassen: $(([string]$s.Error) -replace '^Installation lief noch: ', 'lief noch ')" } else { "ausgelassen (offline$(if ($s.Error) { ": $($s.Error)" }))" }
             }
         }
@@ -1230,6 +1243,13 @@ $onUpdateDone = {
                 $p = $pending | Where-Object { $_.Target -eq $s.ComputerName -and $_.Key -eq $key } | Select-Object -First 1
                 if ($p) { $p.Result = "$($it.Result)$(if ($it.Source -eq 'Server-Cache') { ' · aus Cache' })" }
             }
+        }
+    }
+    if (-not $fillPending) {
+        # Zeilen ohne Ergebnis nicht auf einem Zwischenstand ("sucht Updates …") stehen lassen
+        $doneNames = @($summary | ForEach-Object { ($_.ComputerName -split '\.')[0] })
+        foreach ($p in @($pending | Where-Object { $doneNames -contains $_.Computer -and $_.Result -match $script:RunningResultPattern })) {
+            $p.Result = 'kein Ergebnis (nicht mehr angeboten oder schon installiert? Erneut scannen)'
         }
     }
     Set-PendingFilter

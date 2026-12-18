@@ -15,8 +15,8 @@ param(
     [switch]$Scheduled
 )
 
-# DU-WORKER-VERSION: 3.6.2
-$WorkerVersion = '3.6.1'
+# DU-WORKER-VERSION: 3.7.0
+$WorkerVersion = '3.7.0'
 
 $ErrorActionPreference = 'Stop'
 $suffix     = if ($Scheduled) { '-scheduled' } else { '' }
@@ -258,6 +258,116 @@ function Get-WMajor([string]$V) {
     if ($V -match '^\D{0,2}(\d+)') { [int64]$Matches[1] } else { $null }
 }
 
+# ---------------------------------------------------------------------------
+# Windows Update asynchron laden/installieren -> echter Fortschritt (Prozent, Bytes)
+# Die WU-API ruft für Fortschritt/Ende ein Automationsobjekt mit DISPID 0 auf (siehe
+# IUpdateDownloader::BeginDownload). Klappt das nicht, fällt der Worker auf den
+# bisherigen synchronen Aufruf zurück.
+# ---------------------------------------------------------------------------
+function Get-WAsyncCallback {
+    if ($null -ne $script:WAsyncCb) { return $script:WAsyncCb }
+    $script:WAsyncCb = $false
+    try {
+        if (-not ('DUWorker.WuCallback' -as [type])) {
+            Add-Type -Language CSharp -TypeDefinition @'
+using System.Runtime.InteropServices;
+namespace DUWorker {
+    [ComVisible(true)]
+    [ClassInterface(ClassInterfaceType.AutoDispatch)]
+    public class WuCallback {
+        [DispId(0)]
+        public void Invoke(object job, object args) { }
+    }
+}
+'@ -ErrorAction Stop
+        }
+        $script:WAsyncCb = New-Object DUWorker.WuCallback
+    }
+    catch { Write-WLog "WU: Fortschrittsanzeige nicht verfügbar ($($_.Exception.Message)), lade/installiere ohne Prozentangabe." 'WARN' }
+    $script:WAsyncCb
+}
+
+function Write-WDlProgress([double]$Pct, [double]$Got, [double]$Total) {
+    # dl.txt: "job|Prozent|geladene Bytes|Gesamtbytes" (liest der Heartbeat im Orchestrator)
+    try { Set-Content -Path (Join-Path $WorkDir 'dl.txt') -Value ("job|{0}|{1}|{2}" -f [int]$Pct, $Got, $Total) -Encoding ASCII } catch { }
+}
+
+function Invoke-WUpdateDownload {
+    # Lädt EIN Update (Sammlung mit 1 Eintrag). Gibt $true zurück, wenn die asynchrone Variante lief.
+    param($Session, $One, [int]$Index, [int]$Count, [string]$Title)
+    $dl = $Session.CreateUpdateDownloader(); $dl.Updates = $One
+    $cb = Get-WAsyncCallback
+    $job = $null
+    if ($cb) {
+        try { $job = $dl.BeginDownload($cb, $cb, $null) }
+        catch { Write-WLog "WU: asynchroner Download nicht möglich ($($_.Exception.Message)), lade synchron." 'WARN'; $script:WAsyncCb = $false; $job = $null }
+    }
+    if (-not $job) {
+        # Rückfall: synchron, Fortschritt nur als geladene MB (Gesamtgröße der WU-API ist bei kumulativen Updates viel zu hoch)
+        try {
+            $base = (Get-ChildItem "$env:windir\SoftwareDistribution\Download" -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+            Set-Content -Path (Join-Path $WorkDir 'dl.txt') -Value ("{0}|0" -f [double]$base) -Encoding ASCII
+        } catch { }
+        [void]$dl.Download()
+        return $false
+    }
+    $lastTxt = ''
+    try {
+        while (-not $job.IsCompleted) {
+            Start-Sleep -Seconds 3
+            try {
+                $p = $job.GetProgress()
+                $pct = [int]$p.PercentComplete
+                $got = [double]$p.TotalBytesDownloaded; $tot = [double]$p.TotalBytesToDownload
+                $mbTxt = if ($tot -gt 0) { ' ({0:0}/{1:0} MB)' -f [math]::Floor($got / 1MB), [math]::Ceiling($tot / 1MB) } else { '' }
+                $txt = "WU {0}/{1} Download {3} %{4}: {2}" -f ($Index + 1), $Count, $Title, $pct, $mbTxt
+                if ($txt -ne $lastTxt) {
+                    # nur bei Änderung schreiben: steht der Download wirklich, greift der Hänger-Hinweis
+                    Write-WDlProgress $pct $got $tot
+                    Set-WStatus ([int]((($Index + $pct / 200) / $Count) * 100)) $txt
+                    $lastTxt = $txt
+                }
+            } catch { }
+        }
+        [void]$dl.EndDownload($job)
+    }
+    finally { try { $job.CleanUp() } catch { } }
+    $true
+}
+
+function Invoke-WUpdateInstall {
+    # Installiert EIN Update; Fortschritt der Installation in Prozent im Status. Gibt das Installationsergebnis zurück.
+    param($Installer, [int]$Index, [int]$Count, [string]$Title)
+    $cb = Get-WAsyncCallback
+    $job = $null
+    if ($cb) {
+        try { $job = $Installer.BeginInstall($cb, $cb, $null) }
+        catch {
+            $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }   # COM-Fehlercode steckt in der inneren Ausnahme
+            $hr = '0x{0:X8}' -f $ex.HResult
+            if ($hr -in '0x80240009', '0x80240016') { throw }   # andere Installation aktiv -> Aufrufer wartet und versucht erneut
+            Write-WLog "WU: asynchrone Installation nicht möglich ($($_.Exception.Message)), installiere synchron." 'WARN'; $script:WAsyncCb = $false; $job = $null
+        }
+    }
+    if (-not $job) { return $Installer.Install() }
+    $lastPct = -1
+    try {
+        while (-not $job.IsCompleted) {
+            Start-Sleep -Seconds 3
+            try {
+                $p = $job.GetProgress()
+                $pct = [int]$p.CurrentUpdatePercentComplete
+                if ($pct -ne $lastPct) {
+                    Set-WStatus ([int]((($Index + 0.5 + $pct / 200) / $Count) * 100)) ("WU {0}/{1} Installation {3} %: {2}" -f ($Index + 1), $Count, $Title, $pct)
+                    $lastPct = $pct
+                }
+            } catch { }
+        }
+        return $Installer.EndInstall($job)
+    }
+    finally { try { $job.CleanUp() } catch { } }
+}
+
 function Invoke-WindowsUpdatePhase {
     param($Cfg, [bool]$ScanOnly, $Sel)
 
@@ -352,14 +462,11 @@ function Invoke-WindowsUpdatePhase {
                 Set-WStatus ([int](($i / $n) * 100)) ("WU {0}/{1} Download: {2}" -f ($i + 1), $n, $u.Title)
                 if (-not $u.IsDownloaded -and (Use-WCacheForUpdate $u)) { $e.Source = 'Server-Cache'; Write-WLog "WU: aus Server-Cache $($u.Title)" }
                 if (-not $u.IsDownloaded) {
-                    $mb = 0; try { $mb = [int]([double]$u.MaxDownloadSize / 1MB) } catch { }
-                    try {
-                        $base = (Get-ChildItem "$env:windir\SoftwareDistribution\Download" -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-                        Set-Content -Path (Join-Path $WorkDir 'dl.txt') -Value ("{0}|{1}" -f [double]$base, [double]$u.MaxDownloadSize) -Encoding ASCII
-                    } catch { }
-                    Set-WStatus ([int](($i / $n) * 100)) ("WU {0}/{1} Download{3}: {2}" -f ($i + 1), $n, $u.Title, $(if ($mb) { " (ca. $mb MB)" } else { '' }))
+                    # MaxDownloadSize ist bei kumulativen Updates (Express/UUP) die Summe ALLER Varianten (z. B. 90 GB) -> nicht anzeigen.
+                    # Die echte Größe liefert der Download-Job (TotalBytesToDownload).
+                    Set-WStatus ([int](($i / $n) * 100)) ("WU {0}/{1} Download: {2}" -f ($i + 1), $n, $u.Title)
                     Write-WLog "WU: Download $($u.Title) (Internet)"
-                    try { $dl = $session.CreateUpdateDownloader(); $dl.Updates = $one; [void]$dl.Download(); $e.Source = 'Internet' } catch { Write-WLog "WU: Download-Fehler $($_.Exception.Message)" 'WARN' }
+                    try { [void](Invoke-WUpdateDownload -Session $session -One $one -Index $i -Count $n -Title $u.Title); $e.Source = 'Internet' } catch { Write-WLog "WU: Download-Fehler $($_.Exception.Message)" 'WARN' }
                 }
                 if (-not $u.IsDownloaded) { $e.Result = 'DownloadFailed'; $out.Failed++; continue }
 
@@ -378,7 +485,13 @@ function Invoke-WindowsUpdatePhase {
                             Set-WStatus ([int]((($i + 0.5) / $n) * 100)) ("WU {0}/{1} wartet auf andere Installation: {2}" -f ($i + 1), $n, $u.Title)
                             Start-Sleep -Seconds 30; $waited += 30
                         }
-                        $res = $inst.Install()
+                        try { $res = Invoke-WUpdateInstall -Installer $inst -Index $i -Count $n -Title $u.Title }
+                        catch {
+                            $ex = $_.Exception; while ($ex.InnerException) { $ex = $ex.InnerException }
+                            $hx = '0x{0:X8}' -f $ex.HResult
+                            if ($hx -in '0x80240009', '0x80240016' -and $retries -lt 3) { $retries++; Write-WLog "WU: $hx (andere Installation aktiv), Versuch $retries von 3 in 60 s erneut." 'WARN'; Start-Sleep -Seconds 60; continue }
+                            throw
+                        }
                         $r = $res.GetUpdateResult(0)
                         $hr = '0x{0:X8}' -f $r.HResult
                         # 0x80240009 = WU_E_OPERATIONINPROGRESS, 0x80240016 = WU_E_INSTALL_NOT_ALLOWED (andere Installation aktiv)
