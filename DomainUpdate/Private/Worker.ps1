@@ -511,6 +511,8 @@ function Invoke-WindowsUpdatePhase {
                             '0x80070070' { ' zu wenig Speicherplatz' }
                             '0x800F081F' { ' Komponentenspeicher beschädigt (DISM /RestoreHealth)' }
                             '0x80073712' { ' Komponentenspeicher beschädigt (DISM /RestoreHealth)' }
+                            '0x800736B3' { ' Komponentenspeicher: benötigte Baugruppe fehlt (DISM /RestoreHealth; hilft das nicht: Einstellungen > System > Wiederherstellung > Probleme mit Windows Update beheben > Jetzt neu installieren)' }
+                            '0x800F0922' { ' Installation abgebrochen (Systemreservierte Partition voll, VPN oder .NET-Komponenten; CBS.log prüfen)' }
                             '0x80240017' { ' Update gilt nicht für dieses System' }
                             default      { '' }
                         }
