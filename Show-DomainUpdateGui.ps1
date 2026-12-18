@@ -4602,8 +4602,8 @@ $ui.MnuLocalAdmin.Add_Click({ try { New-LocalAdminGui } catch { Add-Log "FEHLER:
 function Show-NetworkMap {
     $doc = try { Get-DUDomainDoc -Cached -ConfigPath $ui.TxtConfig.Text } catch { $null }
     if (-not $doc -or -not @($doc.Network).Count) {
-        if ([System.Windows.MessageBox]::Show("Für den Netzwerkplan wird eine Erfassung mit Netzwerkscan benötigt.`n`nJetzt erfassen (dauert einige Minuten)? Der Plan öffnet sich danach.", 'Netzwerkplan', 'YesNo', 'Question', 'Yes') -eq 'Yes') {
-            Start-Detached -Command 'Get-DUDomainDoc' -Params @{ ConfigPath = $ui.TxtConfig.Text } -Label 'Netzwerk & Domäne wird erfasst (mit Netzwerkscan) …' -OnDone { param($out) if (-not $script:lastDetachedError) { try { Import-DdDoc } catch { }; Show-NetworkMap } } }
+        $q = if ($script:IsLokal) { "Für den Netzwerkplan wird das Netz dieses Computers gescannt (Ping, Namen, MAC-Hersteller, offene Standard-Ports, SNMP nur lesend). Es wird nichts geändert und nirgends angemeldet.`n`nJetzt scannen (dauert einige Minuten)? Der Plan öffnet sich danach." } else { "Für den Netzwerkplan wird eine Erfassung mit Netzwerkscan benötigt.`n`nJetzt erfassen (dauert einige Minuten)? Der Plan öffnet sich danach." }
+        if ([System.Windows.MessageBox]::Show($q, 'Netzwerkplan', 'YesNo', 'Question', 'Yes') -eq 'Yes') { Start-NetMapScan }
         return
     }
     $x = @'
@@ -4638,7 +4638,7 @@ function Show-NetworkMap {
     # gemeinsames Kontextmenü für alle Geräte (Gerät unter der Maus in $script:nmCur)
     $cm = New-Object System.Windows.Controls.ContextMenu
     $mk = { param($h, $ic, $act) $mi = New-Object System.Windows.Controls.MenuItem; $mi.Header = $h; $mi.Icon = (New-MenuGlyph $ic '#2B579A' 14); $mi.Tag = $act; $mi.Add_Click({ try { & $this.Tag $script:nmCur } catch { Add-Log "FEHLER: $($_.Exception.Message)" } }); $mi }
-    $m.MiDetail = & $mk 'Systemdetails' 0xE7F8 { param($d) Show-SystemDetail $(if ($d.Fqdn) { $d.Fqdn } else { $d.IP }) }
+    $m.MiDetail = & $mk 'Systemdetails' 0xE7F8 { param($d) Show-SystemDetail $(if ($d.Self) { $env:COMPUTERNAME } elseif ($d.Fqdn) { $d.Fqdn } else { $d.IP }) }
     $m.MiWeb = & $mk 'Weboberfläche öffnen' 0xE774 { param($d) $u = @(([string]$d.WebUrl) -split '\s+' | Where-Object { $_ })[0]; if ($u) { Start-Process $u } }
     $m.MiCopy = & $mk 'IP-Adresse kopieren' 0xE8C8 { param($d) [System.Windows.Clipboard]::SetText([string]$d.IP) }
     $m.MiOk = & $mk 'Gerät als bekannt freigeben …' 0xE73E { param($d)
@@ -4649,13 +4649,14 @@ function Show-NetworkMap {
     $m.MiRemote = New-RemoteMenu { if ($script:nmCur.Fqdn) { [string]$script:nmCur.Fqdn } else { [string]$script:nmCur.IP } } 'Fernzugriff (RDP, C$, PowerShell, Ping …)'
     foreach ($i in $m.MiDetail, $m.MiWeb, $m.MiRemote, $m.MiCopy, $m.MiOk) { [void]$cm.Items.Add($i) }
     $cm.Add_Opened({ $d = $script:nmCur; $n = $script:nm; if (-not $d) { return }
-        $n.MiDetail.IsEnabled = [bool]$d.InAD -and $d.RealCategory -in 'Server', 'Clients'; $n.MiWeb.IsEnabled = [bool]$d.WebUrl; $n.MiOk.IsEnabled = $d.Status -in 'Neu', 'Unbekannt'
+        $n.MiDetail.IsEnabled = ([bool]$d.InAD -or [bool]$d.Self) -and $d.RealCategory -in 'Server', 'Clients'; $n.MiWeb.IsEnabled = [bool]$d.WebUrl; $n.MiOk.IsEnabled = $d.Status -in 'Neu', 'Unbekannt'
         $n.MiRemote.IsEnabled = $d.RealCategory -in 'Server', 'Clients' -or $d.InAD })
     $m.Menu = $cm
     $m.NFilter.Add_TextChanged({ Update-NetworkMapView })
     $m.NOnlyNew.Add_Click({ Update-NetworkMapView })
     $m.NExport.Add_Click({ try { Start-Detached -Command 'Export-DUNetworkMap' -Params @{ Format = @('Html', 'Pdf'); Open = $true; ConfigPath = $ui.TxtConfig.Text } -Label 'Speichere Netzwerkplan (HTML/PDF) …' } catch { Add-Log "FEHLER: $($_.Exception.Message)" } })
-    $m.NScan.Add_Click({ try { $script:nm.Window.Close(); Start-Detached -Command 'Get-DUDomainDoc' -Params @{ ConfigPath = $ui.TxtConfig.Text } -Label 'Netzwerk & Domäne wird erfasst (mit Netzwerkscan) …' -OnDone { param($out) if (-not $script:lastDetachedError) { try { Import-DdDoc } catch { }; Show-NetworkMap } } } catch { Add-Log "FEHLER: $($_.Exception.Message)" } })
+    $m.NScan.Add_Click({ try { $script:nm.Window.Close(); Start-NetMapScan } catch { Add-Log "FEHLER: $($_.Exception.Message)" } })
+    if ($script:IsLokal) { $m.NScan.Content = 'Neu scannen'; $m.Window.Title = "Netzwerkplan – $env:COMPUTERNAME" }
     $m.NLive.Add_Click({ try { $n = $script:nm; $n.NLive.IsEnabled = $false; $n.NInfo.Text = 'Prüfe Erreichbarkeit (Ping) …'
         $ips = @(@($n.Topo.Devices | ForEach-Object IP) + @($n.Topo.Gateways | ForEach-Object IP) | Where-Object { $_ })
         Start-Detached -Command 'Test-DUPing' -Params @{ IP = $ips } -OnDone { param($out) $n = $script:nm; if (-not $n) { return }
@@ -4669,6 +4670,11 @@ function Show-NetworkMap {
     Update-NetworkMapView
     [void]$m.Window.ShowDialog()
     $script:nm = $null
+}
+function Start-NetMapScan {
+    # Erfassung im Hintergrund, danach Plan öffnen. Lokal-Update-Tool: nur Netzwerkscan ohne AD (Get-DUDomainDoc erkennt die Edition)
+    $lbl = if ($script:IsLokal) { 'Netzwerk wird gescannt (dauert einige Minuten) …' } else { 'Netzwerk & Domäne wird erfasst (mit Netzwerkscan) …' }
+    Start-Detached -Command 'Get-DUDomainDoc' -Params @{ ConfigPath = $ui.TxtConfig.Text } -Label $lbl -OnDone { param($out) if (-not $script:lastDetachedError) { if (-not $script:IsLokal) { try { Import-DdDoc } catch { } }; Show-NetworkMap } }
 }
 function Set-NetMapZoom([double]$Factor) {
     $m = $script:nm; if (-not $m) { return }
@@ -4700,7 +4706,7 @@ function Get-NetMapState($d) {
     # Anzeige-Status: Live-Ping hat Vorrang, Neu/Unbekannt bleibt markiert
     $live = $script:nm.Live[[string]$d.IP]
     if ($null -ne $live -and -not $live) { return @{ Color = '#9E9E9E'; Text = 'nicht erreichbar (Ping)' } }
-    switch ($d.Status) { 'Neu' { @{ Color = '#E65100'; Text = 'NEU seit dem letzten Scan' } } 'Unbekannt' { @{ Color = '#E53935'; Text = 'unbekannt (nicht freigegeben, nicht im AD)' } }
+    switch ($d.Status) { 'Neu' { @{ Color = '#E65100'; Text = 'NEU seit dem letzten Scan' } } 'Unbekannt' { @{ Color = '#E53935'; Text = $(if ($script:IsLokal) { 'unbekannt (nicht freigegeben)' } else { 'unbekannt (nicht freigegeben, nicht im AD)' }) } }
         'Offline' { if ($live) { @{ Color = '#43A047'; Text = 'wieder erreichbar (Ping)' } } else { @{ Color = '#9E9E9E'; Text = 'beim letzten Scan nicht mehr erreichbar' } } }
         default { @{ Color = '#43A047'; Text = $(if ($live) { 'erreichbar (Ping)' } else { 'erreichbar (beim Scan)' }) } } }
 }
@@ -4711,16 +4717,17 @@ function New-NetMapTile($d, [string]$Color, [int]$Glyph) {
     foreach ($w in 'Auto', '*', 'Auto') { $cd = New-Object System.Windows.Controls.ColumnDefinition; $cd.Width = $(if ($w -eq '*') { New-Object System.Windows.GridLength(1, 'Star') } else { [System.Windows.GridLength]::Auto }); $g.ColumnDefinitions.Add($cd) }
     $ic = New-MenuGlyph $Glyph $Color 18; $ic.VerticalAlignment = 'Center'; $ic.Margin = '0,0,8,0'; [void]$g.Children.Add($ic)
     $sp = New-Object System.Windows.Controls.StackPanel; [System.Windows.Controls.Grid]::SetColumn($sp, 1)
-    $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = $(if ($d.Name) { $d.Name } elseif ($d.Vendor) { $d.Vendor } else { $d.Type }); $t1.FontWeight = 'SemiBold'; $t1.TextTrimming = 'CharacterEllipsis'
+    $t1 = New-Object System.Windows.Controls.TextBlock; $t1.Text = "$(if ($d.Name) { $d.Name } elseif ($d.Vendor) { $d.Vendor } else { $d.Type })$(if ($d.Self) { ' (dieser PC)' })"; $t1.FontWeight = 'SemiBold'; $t1.TextTrimming = 'CharacterEllipsis'
     $t2 = New-Object System.Windows.Controls.TextBlock; $t2.Text = "$($d.IP)$(if ($d.Model) { " · $($d.Model)" } elseif ($d.Vendor -and $d.Name) { " · $($d.Vendor)" })"; $t2.FontSize = 11; $t2.Foreground = '#555'; $t2.TextTrimming = 'CharacterEllipsis'
     [void]$sp.Children.Add($t1); [void]$sp.Children.Add($t2); [void]$g.Children.Add($sp)
     $el = New-Object System.Windows.Shapes.Ellipse; $el.Width = 10; $el.Height = 10; $el.Fill = $st.Color; $el.VerticalAlignment = 'Top'; $el.Margin = '6,3,0,0'; [System.Windows.Controls.Grid]::SetColumn($el, 2); [void]$g.Children.Add($el)
     $b.Child = $g; $b.Tag = $d
-    $b.ToolTip = (@("$($d.Name) $($d.IP)", "Art: $($d.Type)", "Status: $($st.Text)", $(if ($d.Vendor) { "Hersteller: $($d.Vendor)" }), $(if ($d.Model) { "Modell: $($d.Model)" }), $(if ($d.Mac) { "MAC: $($d.Mac)" }), $(if ($d.Supplies) { "Verbrauchsmaterial: $($d.Supplies)" }), $(if ($d.Note) { "Notiz: $($d.Note)" }), $(if ($d.Change) { "Änderung: $($d.Change)" }), $(if ($d.InAD) { 'im AD' }), '', 'Klick: Systemdetails bzw. Weboberfläche · rechte Maustaste: Fernzugriff') | Where-Object { $null -ne $_ }) -join "`n"
+    $b.ToolTip = (@("$($d.Name) $($d.IP)", "Art: $($d.Type)", "Status: $($st.Text)", $(if ($d.Vendor) { "Hersteller: $($d.Vendor)" }), $(if ($d.Model) { "Modell: $($d.Model)" }), $(if ($d.Mac) { "MAC: $($d.Mac)" }), $(if ($d.Supplies) { "Verbrauchsmaterial: $($d.Supplies)" }), $(if ($d.Note) { "Notiz: $($d.Note)" }), $(if ($d.Change) { "Änderung: $($d.Change)" }), $(if ($d.Self) { 'dieser Computer' } elseif ($d.InAD) { 'im AD' }), '', 'Klick: Systemdetails bzw. Weboberfläche · rechte Maustaste: Fernzugriff') | Where-Object { $null -ne $_ }) -join "`n"
     $b.ContextMenu = $script:nm.Menu
     $b.Add_PreviewMouseRightButtonDown({ $script:nmCur = $this.Tag })
     $b.Add_MouseLeftButtonUp({ try { $d = $this.Tag; $script:nmCur = $d
-        if ($d.InAD -and $d.RealCategory -in 'Server', 'Clients') { Show-SystemDetail $(if ($d.Fqdn) { $d.Fqdn } else { $d.IP }) }
+        if ($d.Self) { Show-SystemDetail $env:COMPUTERNAME }
+        elseif ($d.InAD -and $d.RealCategory -in 'Server', 'Clients') { Show-SystemDetail $(if ($d.Fqdn) { $d.Fqdn } else { $d.IP }) }
         elseif ($d.WebUrl) { $u = @(([string]$d.WebUrl) -split '\s+' | Where-Object { $_ })[0]; Add-Log "Öffne Weboberfläche $u"; Start-Process $u }
         else { [System.Windows.MessageBox]::Show([string]$this.ToolTip, 'Gerät') | Out-Null } } catch { Add-Log "FEHLER: $($_.Exception.Message)" } })
     $b
@@ -5236,7 +5243,7 @@ $ui.MnuLSchedule.Add_Click({ try { Show-LocalScheduleGui } catch { Add-Log "FEHL
 
 function Set-LokalMode {
     # Einzelplatz: nur Menüs, die ohne Domäne sinnvoll sind; Domänen-Einträge ausblenden (Code bleibt gleich, Fehlerbehebungen gelten für beide)
-    $hide = 'MnuTopNet', 'MnuTopSec', 'MnuTopSetup', 'BtnLocal', 'BtnManual', 'BtnPing', 'ChkAutoPing', 'GrpWol',
+    $hide = 'MnuDdScan', 'MnuDdOpen', 'MnuDdExport', 'MnuDocSchedule', 'MnuNetDev', 'MnuNetDevLast', 'MnuNetDevReport', 'MnuTopSec', 'MnuTopSetup', 'BtnLocal', 'BtnManual', 'BtnPing', 'ChkAutoPing', 'GrpWol',
             'MnuUsers', 'MnuGroups', 'MnuInactive', 'MnuHomeShare', 'MnuRedirect',
             'MnuGpo', 'MnuPwd', 'MnuDrives', 'MnuPrinterMaps', 'MnuGpoBaseline', 'MnuPolicyReport', 'MnuGpoBackups',
             'MnuPrinters', 'MnuPrinterReport', 'MnuPrnHealth', 'MnuPrnHealthLast', 'MnuPrnHealthReport',
@@ -5247,6 +5254,7 @@ function Set-LokalMode {
     $ic = @{ MnuLUsers = 0xE77B; MnuLPwd = 0xE8D7; MnuLBaseline = 0xE72E; MnuLPrinters = 0xE749; MnuWuHealth = 0xE90F; MnuLSchedule = 0xE787 }
     foreach ($k in $ic.Keys) { try { $ui[$k].Icon = New-MenuGlyph $ic[$k] '#2B579A' 14; $ui[$k].Padding = '6,5' } catch { } }
     if ($ui.MnuDevHealth) { $ui.MnuDevHealth.Header = 'Diesen Computer prüfen (Sicherheit, Betrieb, Härtung) …' }
+    if ($ui.MnuNetMap) { $ui.MnuNetMap.Header = 'Netzwerk scannen und grafisch anzeigen (Netzwerkplan) …' }
     if ($ui.GrpDev) { $ui.GrpDev.Header = 'Geräteprüfung' }
     if ($ui.MnuCerts) { $ui.MnuCerts.Header = 'Ablaufende Zertifikate (Computer und eigene) …' }
     if ($ui.MnuBackup) { $ui.MnuBackup.Header = 'Datensicherung (Dateiversionsverlauf, Windows-Sicherung, Veeam, Schattenkopien) …' }

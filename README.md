@@ -595,6 +595,13 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.4.0: Netzwerkplan auch im Lokal-Update-Tool
+
+- **Lokal-Update-Tool 1.2.0** hat jetzt das Menü *Netzwerk → Netzwerk scannen und grafisch anzeigen (Netzwerkplan)* und die Startdatei `Netzwerk\Netzwerkplan.cmd`. Gescannt werden die Netze dieses Computers (Ping, Namen, MAC-Hersteller, offene Standard-Ports, SNMP nur lesend); angezeigt wie im Toolkit: Internet › Router › Netz › Geräte nach Art, neue/unbekannte Geräte markiert, Erreichbarkeit live, Export HTML/PDF. Der eigene PC ist als *dieser PC* gekennzeichnet; Klick darauf öffnet seine Systemdetails.
+- `Get-DUDomainDoc -NetworkOnly`: nur Netze, Gateways und Netzwerkscan, ohne Active Directory (im Lokal-Update-Tool automatisch, dort standardmäßig nur die eigenen Netze).
+- **Korrektur (beide Editionen):** Die Änderungsliste des Scans wurde verschachtelt gespeichert. Dadurch zeigte der Netzwerkplan neue Geräte als *unbekannt* statt *neu* und fasste nicht mehr erreichbare Geräte zu einer einzigen Kachel zusammen. Vorhandene Erfassungen werden beim Lesen korrigiert.
+- Benachrichtigungen über Netzwerk-Änderungen tragen den Produktnamen statt *DomainUpdate*.
+
 ## Neu in v5.3.1: richtiger Fortschritt bei großen Updates
 
 - **Download und Installation zeigen echte Prozente.** Der Worker (3.7.0) lädt und installiert Windows-Updates jetzt asynchron und fragt den Fortschritt direkt bei Windows Update ab: *lädt herunter 37 % (300/812 MB)*, *installiert 45 %*. Klappt das auf einem System nicht, arbeitet er wie bisher synchron weiter (Hinweis im `worker.log`).

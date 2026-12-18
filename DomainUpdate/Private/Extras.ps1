@@ -243,14 +243,14 @@ function Update-DUNetworkChanges {
         $k = Get-DUDeviceKey $d; $seen[$k] = $true
         $e = $known[$k]
         if (-not $e) {
-            $known[$k] = [pscustomobject]@{ Key = $k; Mac = $d.Mac; IP = $d.IP; Name = $d.Name; Vendor = $d.Vendor; Type = $d.Type; FirstSeen = $now; LastSeen = $now; Approved = [bool]($first -or $d.InAD); Note = '' }
+            $known[$k] = [pscustomobject]@{ Key = $k; Mac = $d.Mac; IP = $d.IP; Name = $d.Name; Vendor = $d.Vendor; Type = $d.Type; FirstSeen = $now; LastSeen = $now; Approved = [bool]($first -or $d.InAD -or $d.Self); Note = '' }
             if (-not $first) { & $add $(if ($d.InAD) { 'Neu (im AD)' } else { 'NEU / unbekannt' }) $d "erstmals gesehen$(if ($d.Vendor) { ", Hersteller $($d.Vendor)" })" }
         }
         else {
             if ($e.IP -ne $d.IP) { & $add 'IP geändert' $d "vorher $($e.IP)" }
             if ($d.Name -and $e.Name -and $e.Name -ne $d.Name) { & $add 'Name geändert' $d "vorher $($e.Name)" }
             $e.IP = $d.IP; if ($d.Name) { $e.Name = $d.Name }; $e.LastSeen = $now; if ($d.Vendor) { $e | Add-Member -NotePropertyName Vendor -NotePropertyValue $d.Vendor -Force }
-            if (-not $e.Approved -and -not $d.InAD) { & $add 'unbekannt (nicht freigegeben)' $d "seit $($e.FirstSeen)" }
+            if (-not $e.Approved -and -not $d.InAD -and -not $d.Self) { & $add 'unbekannt (nicht freigegeben)' $d "seit $($e.FirstSeen)" }
         }
         $o = $oldMap[$k]
         if ($o) {
@@ -270,7 +270,7 @@ function Update-DUNetworkChanges {
         $net = $Config.Network
         $notify = @($chg | Where-Object { $_.Kind -like 'NEU*' -or ($net.NotifyAllChanges -and $_.Kind -ne 'unbekannt (nicht freigegeben)') })
         if (-not $NoNotify -and $notify -and -not ($net -and $net.NotifyChanges -eq $false)) {
-            Send-DUMessage -Title "DomainUpdate: $($notify.Count) Netzwerk-Änderung(en)" -Config $Config -Lines @($notify | ForEach-Object { "$($_.Kind): $($_.IP) $($_.Name) $($_.Mac) $($_.Vendor) - $($_.Type) - $($_.Detail)" })
+            Send-DUMessage -Title "$($script:DUProductName): $($notify.Count) Netzwerk-Änderung(en)" -Config $Config -Lines @($notify | ForEach-Object { "$($_.Kind): $($_.IP) $($_.Name) $($_.Mac) $($_.Vendor) - $($_.Type) - $($_.Detail)" })
         }
     }
     else { Write-DULog 'Änderungserkennung: keine Änderungen seit dem letzten Scan.' 'OK' }
@@ -295,7 +295,7 @@ function Invoke-DUDocumentationRun {
         $doc = Get-DUDomainDoc -Config $cfg -NoNetworkScan:$NoNetworkScan
         Export-DUDomainDoc -Config $cfg -Format $Format -Path (Join-Path $base 'Netzwerk_Domaene') | Out-Null
         $att += @(Get-ChildItem (Join-Path $base 'Netzwerk_Domaene') -Filter 'Dokumentation.pdf' -ErrorAction SilentlyContinue | ForEach-Object FullName)
-        $lines += "Domäne $($doc.Domain.Name): $(@($doc.Computers).Count) Computer, $(@($doc.Users).Count) Benutzer, $(@($doc.Network).Count) Netzwerkgeräte, $(@($doc.Changes).Count) Änderungen"
+        $lines += "Domäne $($doc.Domain.Name): $(@($doc.Computers).Count) Computer, $(@($doc.Users).Count) Benutzer, $(@($doc.Network).Count) Netzwerkgeräte, $(@($doc.Changes | ForEach-Object { $_ }).Count) Änderungen"
     } catch { $lines += "Netzwerk & Domäne: FEHLER $($_.Exception.Message)"; Write-DULog "Doku: $($_.Exception.Message)" 'ERROR' }
     if (-not $NoSystems) {
         try {

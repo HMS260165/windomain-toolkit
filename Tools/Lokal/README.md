@@ -32,6 +32,7 @@ Lizenz: [MIT](LICENSE). Fehler und Wünsche gern als [Issue](https://github.com/
 | Kennwortrichtlinie | lokale Kennwort- und Sperrrichtlinie nach Microsoft-Empfehlung, BSI-Orientierung oder eigenen Werten (werden gemerkt und beim nächsten Mal vorbelegt) |
 | Lokale Benutzer | Konten und Administratoren mit Ampel, neues Konto (Standard oder Admin, Startkennwort einmalig angezeigt), deaktivieren/aktivieren, Adminrechte, neues Kennwort. Inaktive Konten werden nur vorgeschlagen; das letzte aktive Administrator-Konto bleibt immer erhalten |
 | Drucker | Drucker, Anschlüsse (WSD-Hinweis), Treiberalter, hängende Aufträge, Warteschlange leeren, unbenutzte Treiber entfernen |
+| **Netzwerkplan** | Netz dieses Computers scannen (Ping, Namen, MAC-Hersteller, offene Standard-Ports, SNMP nur lesend) und grafisch anzeigen: Internet › Router › Netz › Geräte nach Art (PCs, Drucker, NAS, Switches/Router, WLAN, Sonstige). Neue und unbekannte Geräte werden markiert, Erreichbarkeit live prüfbar, Klick öffnet die Weboberfläche bzw. die Systemdetails dieses PCs, Export als HTML/PDF. Ändert nichts, meldet sich an keinem Gerät an |
 | Überwachung | Datensicherung (Dateiversionsverlauf, Windows-Sicherung, OneDrive-Ordnersicherung, Veeam Agent, Schattenkopien), ablaufende Zertifikate, Sicherheitsampel, Systemdetails als Bericht |
 
 ## Inhalt
@@ -56,6 +57,7 @@ LokalUpdate\
 │  ├─ Sicherheitsvorlagen.cmd        Defender/Office/Edge/Chrome prüfen und setzen
 │  ├─ Kennwortrichtlinie.cmd         lokale Kennwortrichtlinie prüfen und setzen
 │  └─ Lokale-Benutzer.cmd            lokale Konten anzeigen, anlegen, deaktivieren
+├─ Netzwerk\Netzwerkplan.cmd         Netzwerk scannen, Geräteliste und Netzwerkplan (HTML/PDF)
 ├─ Drucker\Drucker.cmd               Drucker prüfen, Warteschlange leeren
 ├─ Software\                         Software installieren / deinstallieren
 ├─ Neustart\                         Neustart jetzt / planen / anzeigen
@@ -77,6 +79,8 @@ Test-DULocalBaseline -Level Empfohlen
 Test-DULocalPasswordPolicy -Profile Microsoft
 Get-DULocalAccount
 Get-DUDeviceHealth
+Get-DUDomainDoc                                             # Netzwerk scannen (Netze dieses Computers; -Subnet 192.168.1.0/24)
+Export-DUNetworkMap -Format Html,Pdf -Open                  # Netzwerkplan speichern und öffnen
 ```
 
 ## Updates
