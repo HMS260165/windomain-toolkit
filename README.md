@@ -595,6 +595,14 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.3.1: richtiger Fortschritt bei großen Updates
+
+- **Download und Installation zeigen echte Prozente.** Der Worker (3.7.0) lädt und installiert Windows-Updates jetzt asynchron und fragt den Fortschritt direkt bei Windows Update ab: *lädt herunter 37 % (300/812 MB)*, *installiert 45 %*. Klappt das auf einem System nicht, arbeitet er wie bisher synchron weiter (Hinweis im `worker.log`).
+- **Keine unsinnige Downloadgröße mehr.** Bei kumulativen Updates meldet Windows als Höchstgröße die Summe aller Express-Varianten (z. B. 92 832 MB). Diese Zahl wird nicht mehr angezeigt; ohne echte Größe steht nur noch *x MB geladen* da.
+- **Tabelle *Ausstehende Updates* bleibt nicht mehr auf „sucht Updates …“ stehen.** Zwischenstände werden während des ganzen Laufs ersetzt (suchen → herunterladen → installieren → Ergebnis). Arbeitet Windows nachweislich (TiWorker), heißt es *dauert* statt *hängt?*.
+- Beim Start zeigte das Log kurz den Stand des vorherigen Laufs (*[100%] fertig*). Ein alter Status wird jetzt als *startet …* angezeigt.
+- Die Lokal-Edition (Lokal-Update-Tool 1.1.1) enthält dieselben Korrekturen.
+
 ## Neu in v5.3.0: Sicherheitsvorgaben bleiben editierbar und lassen sich erneut setzen
 
 - **Sicherheitsvorlagen** (Defender, Microsoft 365 Apps, Edge, Chrome) per GPO und lokal: Ihre Werte werden gespeichert (`Config\Sicherheitswerte.json`) und sind Maßstab für Prüfung und erneutes Setzen. Vorher galten nach dem Setzen wieder die Empfehlungen: eigene Werte erschienen als *abweichend*, der Vorschlag setzte sie auf die Empfehlung zurück, und bereits gesetzte Einstellungen ließen sich in der Oberfläche nicht mehr öffnen.

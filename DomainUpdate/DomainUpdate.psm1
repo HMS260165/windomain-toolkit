@@ -484,13 +484,23 @@ $script:HeartbeatBlock = {
         $ps = @(Get-Process -Name $names -ErrorAction SilentlyContinue)
         $o.Procs = (@($ps | Group-Object ProcessName | ForEach-Object { if ($_.Count -gt 1) { "$($_.Name) x$($_.Count)" } else { $_.Name } }) -join ', ')
         $ti = @($ps | Where-Object ProcessName -eq 'TiWorker'); if ($ti) { $o.TiCpu = [int](($ti | Measure-Object CPU -Sum).Sum) }
+        # Status einer früheren Lauf-Runde (Task läuft nicht mehr, Datei alt) nicht als aktuellen Stand anzeigen
+        if ($o.Task -ne 'Running' -and $o.AgeSec -gt 60 -and $o.Status -notmatch 'abgebrochen') { $o.Status = '0|startet …' }
         $dl = Join-Path $d 'dl.txt'
         if ((Test-Path $dl) -and $o.Status -match 'Download') {
-            $base, $size = (Get-Content $dl -Raw) -split '\|'
-            $cur = (Get-ChildItem "$env:windir\SoftwareDistribution\Download" -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
-            $got = [math]::Max(0, [double]$cur - [double]$base)
-            $o.DlMB = [int]($got / 1MB); $o.DlTotalMB = [int]([double]$size / 1MB)
-            if ([double]$size -gt 0) { $o.DlPct = [int][math]::Min(99, $got * 100 / [double]$size) }
+            $parts = @(([string](Get-Content $dl -Raw)).Trim() -split '\|')
+            if ($parts[0] -eq 'job') {
+                # ab Worker 3.7: echter Fortschritt des Download-Jobs (Prozent|Bytes|Gesamtbytes)
+                $o.DlPct = [int]$parts[1]; $o.DlMB = [int]([double]$parts[2] / 1MB); $o.DlTotalMB = [int]([double]$parts[3] / 1MB)
+            }
+            else {
+                $cur = (Get-ChildItem "$env:windir\SoftwareDistribution\Download" -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+                $got = [math]::Max(0, [double]$cur - [double]$parts[0])
+                $size = if ($parts.Count -gt 1) { [double]$parts[1] } else { 0 }
+                $o.DlMB = [int]($got / 1MB); $o.DlTotalMB = [int]($size / 1MB)
+                # Gesamtgröße unbekannt (0) oder unplausibel (MaxDownloadSize kumulativer Updates, z. B. 90 GB) -> nur geladene MB
+                $o.DlPct = if ($size -gt 0 -and $size -lt 20GB) { [int][math]::Min(99, $got * 100 / $size) } else { -2 }
+            }
         }
         $lg = Join-Path $d 'worker.log'
         if (Test-Path $lg) { $o.LastLog = [string]@(Get-Content $lg -Tail 1 -ErrorAction SilentlyContinue)[0] }
@@ -505,7 +515,8 @@ function Get-DUStallHint {
     if (-not $Beat) { return 'Ziel antwortet nicht auf die Statusabfrage (WinRM/Netz prüfen). Der Worker läuft dort ggf. weiter.' }
     if ($Beat.Task -and $Beat.Task -notin 'Running', '') { return "Worker-Task läuft nicht (Zustand $($Beat.Task)). Ergebnis kommt nicht mehr – Lauf abbrechen und worker.log prüfen." }
     if ($Beat.Procs -match 'msiexec|setup|wusa') { return "Ein anderer Installer läuft ($($Beat.Procs)). Windows wartet, bis er fertig ist." }
-    if ($Beat.Status -match 'Download' -and $Beat.DlPct -ge 0) { return "Download läuft ($($Beat.DlMB) von ca. $($Beat.DlTotalMB) MB)." }
+    if ($Beat.Status -match 'Download' -and $Beat.DlPct -ge 0) { return "Download steht bei $($Beat.DlPct) % ($($Beat.DlMB) von $($Beat.DlTotalMB) MB). Internetverbindung prüfen; Windows setzt den Download selbst fort." }
+    if ($Beat.Status -match 'Download' -and $Beat.DlPct -eq -2) { return "Download läuft ($($Beat.DlMB) MB geladen)." }
     if ($Beat.Procs -match 'TiWorker|TrustedInstaller') { return "Windows installiert noch (TiWorker aktiv, CPU $($Beat.TiCpu) s). Große kumulative Updates brauchen oft 20–60 min." }
     if ($Beat.Reboot) { return 'Ein Neustart steht aus. Manche Updates installieren erst nach dem Neustart weiter.' }
     'Keine Installer-Aktivität erkennbar. Wenn das so bleibt: Lauf abbrechen, Rechner prüfen (worker.log).'
@@ -517,7 +528,8 @@ function Format-DUBeat {
     if (-not $Beat) { return '[0%] keine Antwort vom Ziel' }
     $pct, $txt = ([string]$Beat.Status) -split '\|', 2
     $parts = @("[$pct%] $txt")
-    if ($Beat.DlPct -ge 0) { $parts += "Download $($Beat.DlPct) % ($($Beat.DlMB)/$($Beat.DlTotalMB) MB)" }
+    if ($Beat.DlPct -ge 0 -and $txt -notmatch 'Download \d+ %') { $parts += "Download $($Beat.DlPct) % ($($Beat.DlMB)/$($Beat.DlTotalMB) MB)" }
+    elseif ($Beat.DlPct -eq -2) { $parts += "Download $($Beat.DlMB) MB geladen" }
     if ($Beat.Procs) { $parts += "aktiv: $($Beat.Procs)" }
     if ($Beat.AgeSec -ge 60) { $parts += ('letzte Änderung vor {0} min' -f [int]($Beat.AgeSec / 60)) }
     $parts -join ' | '
