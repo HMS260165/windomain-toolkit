@@ -390,19 +390,33 @@ function Get-DUDomainDoc {
                        AD-Standorten, DHCP-Bereichen und Routen.
     .PARAMETER LocalNetworksOnly  Nur die Netze der eigenen Netzwerkkarten scannen.
     .PARAMETER Cached  Nur den gespeicherten Stand lesen.
+    .PARAMETER NetworkOnly  Nur Netze, Gateways und Netzwerkscan - ohne Active Directory (Einzelplatz/Arbeitsgruppe).
+                            Im Lokal-Update-Tool immer so; Standard dort: nur die Netze der eigenen Netzwerkkarten.
     #>
     [CmdletBinding()]
-    param([switch]$NoNetworkScan, [string[]]$Subnet, [switch]$LocalNetworksOnly, [switch]$Cached, [string]$ConfigPath, [hashtable]$Config)
+    param([switch]$NoNetworkScan, [string[]]$Subnet, [switch]$LocalNetworksOnly, [switch]$Cached, [switch]$NetworkOnly, [string]$ConfigPath, [hashtable]$Config)
     $cfg = if ($Config) { $Config } elseif ($ConfigPath) { Import-DUConfig -Path $ConfigPath } else { Import-DUConfig }
     $dir = Join-Path (Get-DUVulnCacheDir $cfg) 'Domain'
     New-Item -ItemType Directory -Path $dir -Force | Out-Null
     $file = Join-Path $dir 'domain.json'
-    if ($Cached) { if (Test-Path $file) { return (Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json) } else { throw 'Noch keine Domänen-Dokumentation erfasst.' } }
+    $netOnly = [bool]$NetworkOnly -or (Test-DULokal)
+    if ($Cached) { if (Test-Path $file) { return (Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json) } else { throw $(if ($netOnly) { 'Noch kein Netzwerkscan.' } else { 'Noch keine Domänen-Dokumentation erfasst.' }) } }
 
     $d = [ordered]@{ Collected = (Get-Date).ToString('s'); CollectedBy = "$env:USERDOMAIN\$env:USERNAME auf $env:COMPUTERNAME" }
     $warn = New-Object System.Collections.Generic.List[string]
     $sec = { param([string]$Name, [scriptblock]$Body) Write-DULog "Doku: $Name ..."; try { & $Body } catch { $warn.Add("${Name}: $($_.Exception.Message)"); Write-DULog "Doku: $Name übersprungen - $($_.Exception.Message)" 'WARN' } }
     $dse = $null; $dn = ''; $conf = ''
+    if ($netOnly) {
+        # Einzelplatz/Arbeitsgruppe: kein AD - nur dieser Computer und das Netz drumherum
+        if (-not $Subnet -and -not $PSBoundParameters.ContainsKey('LocalNetworksOnly')) { $LocalNetworksOnly = [switch]$true }
+        $cs = try { Get-CimInstance Win32_ComputerSystem -ErrorAction Stop } catch { $null }
+        $pc = [Environment]::MachineName
+        $grp = if ($cs -and $cs.PartOfDomain) { "Domäne $($cs.Domain)" } elseif ($cs -and $cs.Workgroup) { "Arbeitsgruppe $($cs.Workgroup)" } else { '' }
+        $d.Domain = [ordered]@{ Name = $(if ($grp) { "$grp ($pc)" } else { $pc }); DN = ''; NetBIOS = $pc }
+        $d.NetworkOnly = $true
+        $d.Computers = @(); $d.Users = @(); $d.Groups = @(); $d.OUs = @(); $d.Gpos = @(); $d.DomainControllers = @()
+    }
+    else {
     & $sec 'Domäne/Gesamtstruktur' {
         $dse = New-Object System.DirectoryServices.DirectoryEntry('LDAP://RootDSE')
         $script:ddDn = [string]$dse.Properties['defaultNamingContext'][0]; $script:ddConf = [string]$dse.Properties['configurationNamingContext'][0]
@@ -548,6 +562,7 @@ function Get-DUDomainDoc {
         $d.RecycleBin = [bool](@(Search-DUAd -Base "CN=Optional Features,CN=Directory Service,CN=Windows NT,CN=Services,$conf" -Filter '(name=Recycle Bin Feature)' -Props 'msDS-EnabledFeatureBL')[0].'msDS-EnabledFeatureBL')
         $d.LapsSchema = [bool](@(Search-DUAd -Base "CN=Schema,$conf" -Filter '(|(name=ms-LAPS-Password)(name=ms-Mcs-AdmPwd))' -Props 'name').Count)
     }
+    }   # Ende AD-Teil (nicht bei -NetworkOnly)
     & $sec 'Netze und Gateways' { $d.Networks = @(Get-DUNetworkList -Sites $d.Sites -Dhcp $d.Dhcp) }
     if (-not $d.Networks) { $d.Networks = @() }
     $gws = @($d.Networks | ForEach-Object { $_.Gateway -split '\s*,\s*' } | Where-Object { $_ } | Sort-Object -Unique)
@@ -575,8 +590,12 @@ function Get-DUDomainDoc {
                            Reachable = $(if ($x) { $x.Type -notlike '*keine Ping*' } else { $null }); Networks = (@($d.Networks | Where-Object { ($_.Gateway -split '\s*,\s*') -contains $ip } | ForEach-Object Network) -join ', ')
                            Source = (@($d.Networks | Where-Object { ($_.Gateway -split '\s*,\s*') -contains $ip } | ForEach-Object { $_.Source -split '; ' }) | Sort-Object -Unique) -join '; ' }
     })
-    # Netzwerkgeräte mit AD abgleichen
+    # Netzwerkgeräte mit AD abgleichen; dieser Computer wird markiert (Self)
+    $ownIps = @(try { Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True' -ErrorAction Stop | ForEach-Object { @($_.IPAddress) } | Where-Object { $_ -match '^\d+\.' } } catch { })
     foreach ($n in @($d.Network)) {
+        $self = $ownIps -contains [string]$n.IP
+        $n | Add-Member -NotePropertyName Self -NotePropertyValue $self -Force
+        if ($self -and -not $n.IsGateway) { if (-not $n.Name) { $n.Name = $env:COMPUTERNAME }; if ($n.Type -notlike 'Windows*') { $n.Type = 'Windows (dieser Computer)' } }
         $short = ($n.Name -split '\.')[0]
         $c = @($d.Computers | Where-Object { $_.Name -eq $short })[0]
         $n | Add-Member -NotePropertyName InAD -NotePropertyValue ([bool]$c) -Force
@@ -589,14 +608,15 @@ function Get-DUDomainDoc {
         & $sec 'Änderungserkennung' {
             $old = @()
             if (Test-Path $file) { try { $prev = Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json; $old = @($prev.Network | Where-Object { $ip = $_.IP; @($script:ddScanNets | Where-Object { Test-DUIpInNetwork $ip $_ }).Count }) } catch { } }
-            $d.Changes = @(Update-DUNetworkChanges -New $d.Network -Old $old -Config $cfg)
+            $d.Changes = @(Update-DUNetworkChanges -New $d.Network -Old $old -Config $cfg | ForEach-Object { $_ })   # flach speichern (Funktion liefert ein Array als ein Objekt)
         }
     }
-    elseif (Test-Path $file) { try { $d.Changes = @((Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json).Changes) } catch { } }
+    elseif (Test-Path $file) { try { $d.Changes = @((Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json).Changes | ForEach-Object { $_ }) } catch { } }
     $d.Warnings = @($warn)
     $obj = [pscustomobject]$d
     $obj | ConvertTo-Json -Depth 6 | Set-Content -Path $file -Encoding UTF8
-    Write-DULog ("Doku erfasst: {0} DCs, {1} OUs, {2} Benutzer, {3} Gruppen, {4} Computer, {5} GPOs, {6} DNS-Zonen, {7} CAs, {8} Netzwerkgeräte{9}" -f @($d.DomainControllers).Count, @($d.OUs).Count, @($d.Users).Count, @($d.Groups).Count, @($d.Computers).Count, @($d.Gpos).Count, @($d.DnsZones).Count, @($d.CertificateAuthorities).Count, @($d.Network).Count, $(if ($warn.Count) { ", $($warn.Count) Hinweise" })) 'OK'
+    if ($netOnly) { Write-DULog "Netzwerkscan erfasst: $(@($d.Network).Count) Geräte in $(@($d.Networks).Count) Netzen$(if ($warn.Count) { ", $($warn.Count) Hinweise" })" 'OK' }
+    else { Write-DULog ("Doku erfasst: {0} DCs, {1} OUs, {2} Benutzer, {3} Gruppen, {4} Computer, {5} GPOs, {6} DNS-Zonen, {7} CAs, {8} Netzwerkgeräte{9}" -f @($d.DomainControllers).Count, @($d.OUs).Count, @($d.Users).Count, @($d.Groups).Count, @($d.Computers).Count, @($d.Gpos).Count, @($d.DnsZones).Count, @($d.CertificateAuthorities).Count, @($d.Network).Count, $(if ($warn.Count) { ", $($warn.Count) Hinweise" })) 'OK' }
     Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 

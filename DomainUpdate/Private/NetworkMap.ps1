@@ -39,22 +39,23 @@ function Get-DUNetworkTopology {
     #>
     [CmdletBinding()] param([Parameter(Mandatory)]$Doc, [object[]]$Known = @())
     $kn = @{}; foreach ($k in @($Known)) { if ($k.Key) { $kn[[string]$k.Key] = $k } }
-    $chg = @{}; foreach ($c in @($Doc.Changes)) { if ($c.IP) { $chg[[string]$c.IP] = [string]$c.Kind } }
+    $changes = @($Doc.Changes | ForEach-Object { $_ })   # ältere Erfassungen speicherten die Liste verschachtelt
+    $chg = @{}; foreach ($c in $changes) { if ($c.IP) { $chg[[string]$c.IP] = [string]$c.Kind } }
     $key = { param($d) if ($d.Mac -and $d.Mac -notmatch '^(00-){5}00$') { 'MAC:' + ([string]$d.Mac).ToUpper() } else { 'IP:' + $d.IP } }
     $devs = New-Object System.Collections.Generic.List[object]
     foreach ($n in @($Doc.Network | Where-Object { $_ -and -not $_.IsGateway })) {
-        $k = & $key $n; $e = $kn[$k]; $ck = $chg[[string]$n.IP]
+        $k = & $key $n; $e = $kn[$k]; $ck = $chg[[string]$n.IP]; $mine = [bool]$n.InAD -or [bool]$n.Self
         # freigegeben (bekannt) hat Vorrang vor "neu seit dem letzten Scan"
-        $status = if ($e -and $e.Approved) { 'Online' } elseif ($ck -like 'NEU*' -or $ck -like 'Neu*') { 'Neu' } elseif (-not $n.InAD -and $e -and -not $e.Approved) { 'Unbekannt' } elseif (-not $n.InAD -and -not $e -and @($Known).Count) { 'Unbekannt' } else { 'Online' }
+        $status = if ($e -and $e.Approved) { 'Online' } elseif ($ck -like 'NEU*' -or $ck -like 'Neu*') { 'Neu' } elseif ($n.Self) { 'Online' } elseif (-not $mine -and $e -and -not $e.Approved) { 'Unbekannt' } elseif (-not $mine -and -not $e -and @($Known).Count) { 'Unbekannt' } else { 'Online' }
         $cat = Get-DUNetworkCategory $n
         $devs.Add([pscustomobject]@{ Name = $(if ($n.Name) { ([string]$n.Name -split '\.')[0] } else { '' }); Fqdn = [string]$n.Name; IP = [string]$n.IP; Mac = [string]$n.Mac; Vendor = [string]$n.Vendor; Type = [string]$n.Type
-            Model = [string]$n.Model; Category = $cat; RealCategory = (Get-DUNetworkCategory $n); Status = $status; InAD = [bool]$n.InAD; WebUrl = [string]$n.WebUrl; Network = [string]$n.Network; Supplies = [string]$n.Supplies; Note = $(if ($e) { [string]$e.Note } else { '' }); Change = [string]$ck })
+            Model = [string]$n.Model; Category = $cat; RealCategory = (Get-DUNetworkCategory $n); Status = $status; InAD = [bool]$n.InAD; Self = [bool]$n.Self; WebUrl = [string]$n.WebUrl; Network = [string]$n.Network; Supplies = [string]$n.Supplies; Note = $(if ($e) { [string]$e.Note } else { '' }); Change = [string]$ck })
     }
     # Geräte, die beim letzten Scan noch da waren, jetzt aber nicht
-    foreach ($c in @($Doc.Changes | Where-Object { $_.Kind -eq 'nicht mehr erreichbar' })) {
+    foreach ($c in @($changes | Where-Object { $_.Kind -eq 'nicht mehr erreichbar' })) {
         if (@($devs | Where-Object IP -eq $c.IP).Count) { continue }
         $devs.Add([pscustomobject]@{ Name = $(if ($c.Name) { ([string]$c.Name -split '\.')[0] } else { '' }); Fqdn = [string]$c.Name; IP = [string]$c.IP; Mac = [string]$c.Mac; Vendor = [string]$c.Vendor; Type = [string]$c.Type; Model = ''
-            Category = (Get-DUNetworkCategory $c); RealCategory = (Get-DUNetworkCategory $c); Status = 'Offline'; InAD = $false; WebUrl = ''; Network = ''; Supplies = ''; Note = ''; Change = 'nicht mehr erreichbar' })
+            Category = (Get-DUNetworkCategory $c); RealCategory = (Get-DUNetworkCategory $c); Status = 'Offline'; InAD = $false; Self = $false; WebUrl = ''; Network = ''; Supplies = ''; Note = ''; Change = 'nicht mehr erreichbar' })
     }
     $ipNum = { param($ip) try { $b = ([Net.IPAddress]$ip).GetAddressBytes(); [uint32]$b[0] * 16777216 + [uint32]$b[1] * 65536 + [uint32]$b[2] * 256 + $b[3] } catch { 0 } }
     $nets = @($Doc.Networks | Where-Object { $_.Network })
@@ -70,7 +71,7 @@ function Get-DUNetworkTopology {
         $subs = @($subs) + [pscustomobject]@{ Network = 'ohne Netzzuordnung'; Gateway = ''; Source = ''; Scanned = $true; Count = $rest.Count; Groups = $g } }
     $gws = @(foreach ($g in @($Doc.Gateways)) { $x = @($Doc.Network | Where-Object IP -eq $g.IP)[0]
         [pscustomobject]@{ IP = [string]$g.IP; Name = [string]$g.Name; Status = $(if ($g.Reachable -eq $false) { 'Offline' } elseif ($g.Reachable) { 'Online' } else { 'Unbekannt' }); Networks = [string]$g.Networks; Vendor = $(if ($x) { [string]$x.Vendor } else { '' }); WebUrl = $(if ($x) { [string]$x.WebUrl } else { '' }); Model = $(if ($x) { [string]$x.Model } else { '' }) } })
-    [pscustomobject]@{ Created = $Doc.Collected; Domain = [string]$Doc.Domain.Name; Gateways = $gws; Subnets = @($subs | Where-Object { $_.Count -or $_.Gateway }); Devices = $devs.ToArray() }
+    [pscustomobject]@{ Created = $Doc.Collected; Domain = [string]$Doc.Domain.Name; NetworkOnly = [bool]$Doc.NetworkOnly; Gateways = $gws; Subnets = @($subs | Where-Object { $_.Count -or $_.Gateway }); Devices = $devs.ToArray() }
 }
 
 function ConvertTo-DUNetworkMapSvg {
@@ -114,7 +115,7 @@ function ConvertTo-DUNetworkMapSvg {
                 $fill = if ($d.Status -eq 'Offline') { '#EEEEEE' } else { 'white' }
                 [void]$sb.Append("<rect x='$x' y='$yy' width='$cw' height='$th' rx='4' fill='$fill' stroke='$($meta.Color)' stroke-width='1.2'/><rect x='$x' y='$yy' width='4' height='$th' fill='$($meta.Color)'/>")
                 [void]$sb.Append("<circle cx='$($x + $cw - 10)' cy='$($yy + 10)' r='5' fill='$($stc[$d.Status])'/>")
-                $nm = if ($d.Name) { $d.Name } elseif ($d.Vendor) { $d.Vendor } else { $d.Type }
+                $nm = if ($d.Name) { $d.Name } elseif ($d.Vendor) { $d.Vendor } else { $d.Type }; if ($d.Self) { $nm = "$nm (dieser PC)" }
                 $sub = "$($d.IP)$(if ($d.Status -in 'Neu', 'Unbekannt' -and -not $d.Model) { " · $($d.Vendor)" } elseif ($d.Model) { " · $($d.Model)" } elseif ($d.Vendor -and $d.Name) { " · $($d.Vendor)" })"
                 [void]$sb.Append("<text x='$($x + 10)' y='$($yy + 14)' font-size='12' font-weight='600' fill='#222'>$(& $enc (& $cut $nm 24))</text><text x='$($x + 10)' y='$($yy + 28)' font-size='10' fill='#555'>$(& $enc (& $cut $sub 34))</text>")
                 $yy += $th + 6; $k++
@@ -123,7 +124,7 @@ function ConvertTo-DUNetworkMapSvg {
         $y += $bh
     }
     $y += 34
-    $lg = "<g font-size='11' fill='#444'><circle cx='$($pad + 8)' cy='$($y - 14)' r='5' fill='$($stc.Online)'/><text x='$($pad + 18)' y='$($y - 10)'>erreichbar</text><circle cx='$($pad + 98)' cy='$($y - 14)' r='5' fill='$($stc.Neu)'/><text x='$($pad + 108)' y='$($y - 10)'>neu seit letztem Scan</text><circle cx='$($pad + 248)' cy='$($y - 14)' r='5' fill='$($stc.Unbekannt)'/><text x='$($pad + 258)' y='$($y - 10)'>unbekannt (nicht freigegeben, nicht im AD)</text><circle cx='$($pad + 518)' cy='$($y - 14)' r='5' fill='$($stc.Offline)'/><text x='$($pad + 528)' y='$($y - 10)'>nicht mehr erreichbar</text></g>"
+    $lg = "<g font-size='11' fill='#444'><circle cx='$($pad + 8)' cy='$($y - 14)' r='5' fill='$($stc.Online)'/><text x='$($pad + 18)' y='$($y - 10)'>erreichbar</text><circle cx='$($pad + 98)' cy='$($y - 14)' r='5' fill='$($stc.Neu)'/><text x='$($pad + 108)' y='$($y - 10)'>neu seit letztem Scan</text><circle cx='$($pad + 248)' cy='$($y - 14)' r='5' fill='$($stc.Unbekannt)'/><text x='$($pad + 258)' y='$($y - 10)'>unbekannt (nicht freigegeben$(if (-not $Topology.NetworkOnly) { ', nicht im AD' }))</text><circle cx='$($pad + 518)' cy='$($y - 14)' r='5' fill='$($stc.Offline)'/><text x='$($pad + 528)' y='$($y - 10)'>nicht mehr erreichbar</text></g>"
     "<svg xmlns='http://www.w3.org/2000/svg' width='$W' height='$y' viewBox='0 0 $W $y' style='max-width:100%;height:auto;font-family:Segoe UI,Segoe UI Emoji,Arial'>" + $sb.ToString() + $lg + '</svg>'
 }
 
@@ -136,12 +137,12 @@ function Test-DUPing {
 
 function Export-DUNetworkMap {
     <#
-    .SYNOPSIS  Netzwerkplan als HTML/PDF aus der letzten Erfassung "Netzwerk & Domäne".
+    .SYNOPSIS  Netzwerkplan als HTML/PDF aus der letzten Erfassung "Netzwerk & Domäne" (Lokal-Update-Tool: letzter Netzwerkscan).
     .EXAMPLE   Export-DUNetworkMap -Format Html,Pdf -Open
     #>
     [CmdletBinding()] param([ValidateSet('Html', 'Pdf')][string[]]$Format = @('Html'), [string]$Path, [switch]$Open, [string]$ConfigPath, [hashtable]$Config, [object]$Doc, [object[]]$Known)
     $cfg = Get-DUConfigOrDefault $Config $ConfigPath
-    if (-not $Doc) { $Doc = Get-DUDomainDoc -Cached -Config $cfg; if (-not $Doc) { throw 'Noch keine Erfassung vorhanden: zuerst "Netzwerk & Domäne erfassen (inkl. Netzwerkscan)".' } }
+    if (-not $Doc) { $Doc = Get-DUDomainDoc -Cached -Config $cfg; if (-not $Doc) { throw $(if (Test-DULokal) { 'Noch kein Netzwerkscan vorhanden: zuerst "Netzwerk scannen" (Get-DUDomainDoc).' } else { 'Noch keine Erfassung vorhanden: zuerst "Netzwerk & Domäne erfassen (inkl. Netzwerkscan)".' }) } }
     if ($null -eq $Known) { $Known = @(Get-DUKnownDevice -Config $cfg) }
     $t = Get-DUNetworkTopology -Doc $Doc -Known $Known
     if (-not $Path) { $Path = Join-Path $cfg.Reporting.OutputPath ("Netzwerkplan_{0}" -f (Get-Date -Format 'yyyyMMdd_HHmm')) }
@@ -150,7 +151,7 @@ function Export-DUNetworkMap {
     $html = @"
 <!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Netzwerkplan</title><style>body{font-family:Segoe UI,Arial,sans-serif;margin:20px;color:#222}h1{color:#1f4e79;margin-bottom:2px}.m{color:#777;font-size:12px}
 @media print{body{margin:0}svg{print-color-adjust:exact;-webkit-print-color-adjust:exact}}@page{size:A3 landscape;margin:8mm}</style></head><body>
-<h1>Netzwerkplan $(& $enc $t.Domain)</h1><p class="m">Stand der Erfassung: $(& $enc $t.Created) · erstellt $(Get-Date -Format 'dd.MM.yyyy HH:mm') mit DomainUpdate · $(@($t.Devices).Count) Geräte in $(@($t.Subnets).Count) Netzen</p>
+<h1>Netzwerkplan $(& $enc $t.Domain)</h1><p class="m">Stand der Erfassung: $(& $enc $t.Created) · erstellt $(Get-Date -Format 'dd.MM.yyyy HH:mm') mit $(& $enc $script:DUProductName) · $(@($t.Devices).Count) Geräte in $(@($t.Subnets).Count) Netzen</p>
 $(ConvertTo-DUNetworkMapSvg -Topology $t)
 </body></html>
 "@
