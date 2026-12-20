@@ -1,6 +1,6 @@
 ﻿@{
     RootModule        = 'DomainUpdate.psm1'
-    ModuleVersion     = '5.5.0'
+    ModuleVersion     = '5.6.0'
     GUID              = '3f6c2a9e-8d41-4b7a-9c1e-5a2d7e0b4f13'
     Author            = 'Sachverständigenbüro Schulte'
     CompanyName       = 'Sachverständigenbüro Schulte'
@@ -29,7 +29,8 @@
                           'Get-DUDeviceHealth', 'Get-DUDeviceHealthData', 'Get-DUDeviceHealthFindings', 'Get-DUDeviceHealthFixPlan', 'Invoke-DUDeviceHealthFix', 'Restore-DUDeviceHealthFix', 'Export-DUDeviceHealthReport', 'Test-DULapsSchema', 'Get-DULapsStatus', 'Get-DULapsPolicyValues', 'Initialize-DULaps', 'Get-DULapsPassword', 'Reset-DULapsPassword', 'New-DULocalAdmin', 'Invoke-DUGpoBaselineInteractive', 'Test-DUGpoValueInput',
                           'Test-DUClientReadiness', 'Get-DUClientReadinessFindings', 'Repair-DUClient', 'Enable-DUWorkerGpo', 'New-DUWorkerShare', 'Get-DUWinRMErrorHint',
                           'Get-DUApproval', 'Set-DUApproval', 'Remove-DUApproval', 'Get-DUApprovalRequest', 'Get-DUWindowsVersionStatus', 'Get-DUFeatureVersionSuggestion',
-                          'Get-DUEdition', 'Test-DULocalBaseline', 'Set-DULocalBaseline', 'Restore-DULocalBaseline', 'Get-DULocalPasswordPolicy', 'Test-DULocalPasswordPolicy', 'Set-DULocalPasswordPolicy', 'Restore-DULocalPasswordPolicy', 'Get-DULocalAccount', 'New-DULocalAccount', 'Set-DULocalAccountEnabled', 'Set-DULocalAdminMembership', 'Reset-DULocalAccountPassword', 'Remove-DULocalAccount', 'Get-DULocalPrinter', 'Remove-DULocalPrinter', 'Clear-DULocalPrintQueue', 'Remove-DULocalUnusedPrinterDriver', 'Get-DUWindowsUpdateHealth', 'Repair-DUWindowsUpdate', 'Register-DULocalUpdateSchedule', 'Get-DULocalUpdateSchedule', 'Unregister-DULocalUpdateSchedule', 'Start-DULocalUpdateSchedule')
+                          'Get-DUEdition', 'Test-DULocalBaseline', 'Set-DULocalBaseline', 'Restore-DULocalBaseline', 'Get-DULocalPasswordPolicy', 'Test-DULocalPasswordPolicy', 'Set-DULocalPasswordPolicy', 'Restore-DULocalPasswordPolicy', 'Get-DULocalAccount', 'New-DULocalAccount', 'Set-DULocalAccountEnabled', 'Set-DULocalAdminMembership', 'Reset-DULocalAccountPassword', 'Remove-DULocalAccount', 'Get-DULocalPrinter', 'Remove-DULocalPrinter', 'Clear-DULocalPrintQueue', 'Remove-DULocalUnusedPrinterDriver', 'Get-DUWindowsUpdateHealth', 'Repair-DUWindowsUpdate', 'Register-DULocalUpdateSchedule', 'Get-DULocalUpdateSchedule', 'Unregister-DULocalUpdateSchedule', 'Start-DULocalUpdateSchedule',
+                          'Get-DUSelfUpdate', 'Install-DUSelfUpdate', 'Restore-DUSelfUpdate', 'Get-DUSelfUpdateBackup', 'Set-DUSelfUpdateSkip', 'Test-DUSelfUpdateDue', 'Get-DUSelfUpdateNotice')
     CmdletsToExport   = @()
     VariablesToExport = @()
     AliasesToExport   = @()

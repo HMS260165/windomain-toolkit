@@ -26,6 +26,7 @@ PowerShell-Modul, das Windows-Updates und Third-Party-Software auf die Clients e
 DomainUpdate\
 ├─ Start-GUI.cmd                     Doppelklick: GUI (Push auf Domänen-Clients) – der normale Einstieg
 ├─ Start-GUI-Lokal.cmd               Doppelklick: GUI nur für diesen Computer
+├─ Tool-Aktualisieren.cmd            neue Version aus GitHub suchen, nach Genehmigung installieren, rückgängig (ab v5.6)
 ├─ README.md
 ├─ Verknuepfungen-Anlegen.cmd       Verknüpfungen mit Symbol im Startmenü (alle Startdateien, auch für die Windows-Suche) und auf dem Desktop
 ├─ Updates\
@@ -594,6 +595,22 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 **Lokales Admin-Konto WS_Admin**: Empfohlen ist **Windows LAPS** (Menü *Sicherheit → WS_Admin per Windows LAPS einrichten* bzw. `LAPS-Einrichten.cmd`). Das Tool erweitert auf Wunsch einmalig das AD-Schema (nicht rückgängig zu machen, Schema-Admins), gibt den Computern der gewählten OUs das Recht, ihr Kennwort ins AD zu schreiben, und legt die GPO *DomainUpdate - LAPS* an (Sicherung im AD verschlüsselt, Wechsel alle 30 Tage, 16 Zeichen, nach Benutzung neu setzen und abmelden). Auf Windows 11 24H2 und Server 2025 legt Windows das Konto **WS_Admin selbst an** und verwaltet es (automatische Kontoverwaltung). Kennwort anzeigen bzw. sofort neu setzen: *LAPS: Stand / Kennwort anzeigen* – Kennwörter werden nie protokolliert. Ohne LAPS gibt es als Notlösung *lokales Konto WS_Admin anlegen* (eigenes Zufallskennwort je Gerät, nur einmal angezeigt, nicht gespeichert).
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
+
+## Neu in v5.6.0: Selbstaktualisierung aus GitHub (Abfrage, Genehmigung, Installation)
+
+- Die Oberfläche sieht **beim Start höchstens einmal täglich** unter [Releases](https://github.com/HMS260165/windomain-toolkit/releases) nach, ob es eine neuere Version gibt. Wenn ja, zeigt sie Version, Datum und die **Release-Notes aller neueren Versionen** an. Installiert wird **nur nach Genehmigung** (*Genehmigen und installieren*); *Später* fragt beim nächsten Mal wieder, *Diese Version überspringen* fragt erst bei der nächsten Version wieder.
+- Von Hand: Menü *Hilfe → Nach neuer Version suchen (GitHub)* oder `Tool-Aktualisieren.cmd` im Hauptordner (S = suchen, I = installieren mit Vorschau und J/N, R = rückgängig).
+- Sicherheit: nur Releases des eigenen Repositorys, keine Entwürfe/Vorabversionen; das ZIP muss zur `.sha512` des Releases passen (ohne Prüfsumme keine Installation), Modul-GUID, Ausgabe (Toolkit/Lokal) und Versionsnummer im ZIP werden geprüft.
+- **Konfiguration und Daten werden nie überschrieben oder gelöscht**: `DomainUpdate\Config\` (eigene Konfiguration, Freigaben, Sperrliste, Zugangsdaten, Sicherungen), Cache, Reports und Logs bleiben unverändert; ausgetauscht werden nur Programmdateien. Vorher werden alle geänderten Dateien nach `DomainUpdate\Config\Backup\Programm_<Zeit>_v<alt>` gesichert; schlägt eine Datei fehl, wird automatisch zurückgesichert. *Hilfe → Letzte Aktualisierung rückgängig machen* (`Restore-DUSelfUpdate`) stellt die vorige Version wieder her.
+- Danach startet die Oberfläche neu, die Migration der neuen Version läuft wie gewohnt. Hat sich der Worker geändert und wird er per GPO verteilt (`Deployment.PackageShare`), bietet das Tool an, das Client-Paket neu zu veröffentlichen.
+- Einstellungen (Abschnitt `SelfUpdate`, fehlt er, gelten die Standardwerte): `Mode = 'Ask'` (fragen) / `'Notify'` (nur Hinweis im Protokoll) / `'Off'`, `IntervalHours = 24`, `IncludePrerelease`, `Proxy`. Protokoll: `DomainUpdate\Config\Backup\selbstupdate.log`.
+
+```powershell
+Get-DUSelfUpdate | Format-List Installed, Latest, UpdateAvailable, Url   # nur nachsehen
+Install-DUSelfUpdate -WhatIf                                              # Vorschau: welche Dateien
+Install-DUSelfUpdate -Confirm:$false                                      # installieren
+Restore-DUSelfUpdate                                                      # letzte Aktualisierung zurück
+```
 
 ## Neu in v5.5.0: Datensicherung mit Actiphy ActiveImage Protector
 
