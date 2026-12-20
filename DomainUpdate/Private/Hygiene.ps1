@@ -113,7 +113,7 @@ $script:AdHealthHostBlock = {
     try { $sc = Get-SmbServerConfiguration -ErrorAction Stop; $o.Smb1 = [bool]$sc.EnableSMB1Protocol; $o.SmbSign = [bool]$sc.RequireSecuritySignature } catch { }
     try { $vs = @(Get-CimInstance Win32_ShadowCopy -ErrorAction Stop); $o.VssCount = $vs.Count; if ($vs) { $o.VssNewest = (@($vs | Sort-Object InstallDate -Descending)[0]).InstallDate } } catch { }
     try { if (Get-Command Get-WBSummary -ErrorAction SilentlyContinue) { $w = Get-WBSummary -ErrorAction Stop; if ($w.LastSuccessfulBackupTime -and $w.LastSuccessfulBackupTime.Year -gt 2000) { $o.WbLast = $w.LastSuccessfulBackupTime } } } catch { }
-    try { $o.BackupSoftware = @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Veeam|Acronis|Backup Exec|Arcserve|Altaro|NAKIVO|Cobian|Commvault|Datto|Synology Active Backup|Bacula|Iperius' } | ForEach-Object { "$($_.DisplayName) ($($_.Status))" }) } catch { }
+    try { $o.BackupSoftware = @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -match 'Veeam|Acronis|Backup Exec|Arcserve|Altaro|NAKIVO|Cobian|Commvault|Datto|Synology Active Backup|Bacula|Iperius|ActiveImage' } | ForEach-Object { "$($_.DisplayName) ($($_.Status))" }) } catch { }
     try { $dk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'" -ErrorAction Stop; if ($dk.Size) { $o.FreeSysPct = [math]::Round(100 * $dk.FreeSpace / $dk.Size, 1) } } catch { }
     try { $sp = Get-Service Spooler -ErrorAction Stop; $o.Spooler = [string]$sp.Status } catch { }
     try { $o.SharedPrinters = @(Get-Printer -ErrorAction Stop | Where-Object Shared).Count } catch { }

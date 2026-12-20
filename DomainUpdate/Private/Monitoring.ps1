@@ -11,6 +11,7 @@ $script:DUMonDocs = @{
     VeeamVbr  = 'https://helpcenter.veeam.com/docs/vbr/events/event_190.html'
     Vss       = 'https://learn.microsoft.com/en-us/windows-server/storage/file-server/volume-shadow-copy-service'
     FileHistory = 'https://support.microsoft.com/windows/file-history-in-windows-5de0e203-ebae-05ab-db85-d5aa0a199255'
+    Aip       = 'https://www.actiphy.com/en-eu/support/'
     WinBackup = 'https://support.microsoft.com/windows/back-up-your-windows-pc-87a81f8a-78fa-456e-b521-ac0560e32338'
     Kev       = 'https://www.cisa.gov/known-exploited-vulnerabilities-catalog'
 }
@@ -212,7 +213,7 @@ function Get-DUCertificateHealth {
 
 # ------------------------------ Datensicherung ------------------------------
 $script:BackupBlock = {
-    $o = [ordered]@{ Name = $env:COMPUTERNAME; Wsb = $null; Veeam = @(); VeeamSvc = @(); Shadows = @(); Other = @(); Wbadmin = ''; FileHistory = @(); ClientBackup = $null; OneDrive = @() }
+    $o = [ordered]@{ Name = $env:COMPUTERNAME; Wsb = $null; Veeam = @(); VeeamSvc = @(); Shadows = @(); Other = @(); Wbadmin = ''; FileHistory = @(); ClientBackup = $null; OneDrive = @(); Aip = $null }
     try {
         if (Get-Command Get-WBSummary -ErrorAction SilentlyContinue) {
             $s = Get-WBSummary -ErrorAction Stop
@@ -252,6 +253,31 @@ $script:BackupBlock = {
             }
         }
     }
+    # Actiphy ActiveImage Protector (ab v5.5, Markus: AIP22VE-MSP): Produkt, Dienst, Aufgabenergebnisse aus dem Ereignisprotokoll
+    try {
+        $prod = @(foreach ($rk in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
+            Get-ItemProperty -Path $rk -ErrorAction SilentlyContinue | Where-Object { [string]$_.DisplayName -match '(?i)ActiveImage Protector' } })
+        $svc = @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^Aip' -or $_.DisplayName -match '(?i)ActiveImage' })
+        if ($prod -or $svc) {
+            $aip = [ordered]@{ Product = $(if ($prod) { "$($prod[0].DisplayName) $($prod[0].DisplayVersion)".Trim() } else { '' }); Services = @($svc | ForEach-Object { "$($_.DisplayName) ($($_.Status))" }); Running = [bool]@($svc | Where-Object { [string]$_.Status -eq 'Running' }); Events = @() }
+            # Quellen ermitteln statt raten: Anbieter im Anwendungsprotokoll und eigene Protokolle mit ActiveImage/Actiphy/Aip im Namen
+            $prov = @(); try { $prov = @((Get-WinEvent -ListLog Application -ErrorAction Stop).ProviderNames | Where-Object { $_ -match '(?i)ActiveImage|Actiphy|^Aip' }) } catch { }
+            $logs = @(Get-WinEvent -ListLog * -ErrorAction SilentlyContinue | Where-Object { $_.LogName -match '(?i)ActiveImage|Actiphy' -and $_.RecordCount } | ForEach-Object { $_.LogName })
+            $ev = @()
+            if ($prov) { try { $ev += @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = $prov; StartTime = (Get-Date).AddDays(-31) } -MaxEvents 200 -ErrorAction Stop) } catch { } }
+            foreach ($l in $logs) { try { $ev += @(Get-WinEvent -FilterHashtable @{ LogName = $l; StartTime = (Get-Date).AddDays(-31) } -MaxEvents 200 -ErrorAction Stop) } catch { } }
+            foreach ($e in @($ev | Sort-Object TimeCreated -Descending)) {
+                $m = ([string]$e.Message -replace '\s+', ' ').Trim(); $res = ''
+                if ([int]$e.Level -in 1, 2 -or $m -match '(?i)\bfailed\b|\bfailure\b|fehlgeschlagen') { $res = 'Failed' }
+                elseif ([int]$e.Level -eq 3 -or $m -match '(?i)\bwarning\b|warnung') { $res = 'Warning' }
+                elseif ($m -match '(?i)succe|complet|erfolgreich|abgeschlossen|finished') { $res = 'Success' }
+                if (-not $res -or $m -notmatch '(?i)backup|sicherung|task|aufgabe|image') { continue }   # nur Aufgaben-/Sicherungsereignisse
+                $aip.Events += [pscustomobject]@{ Time = $e.TimeCreated; Result = $res; Id = [int]$e.Id; Text = $m.Substring(0, [math]::Min(200, $m.Length)) }
+                if ($aip.Events.Count -ge 20) { break }
+            }
+            $o.Aip = [pscustomobject]$aip
+        }
+    } catch { }
     foreach ($sv in @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^Veeam' })) { $o.VeeamSvc += "$($sv.DisplayName) ($($sv.Status))" }
     foreach ($sv in @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^(obengine|AcronisAgent|AcrSch2Svc|MMS|BackupExec|Arcserve|CASAD2DWebSvc|UrBackup|Altaro|NovaBackup|cbbackup)' })) { $o.Other += "$($sv.DisplayName) ($($sv.Status))" }
     try {
@@ -295,6 +321,22 @@ function Get-DUBackupFindings {
             & $R 'B02' "Veeam ($($last.Log))" $amp "letzter Lauf $(([datetime]$last.Time).ToString('dd.MM.yyyy HH:mm')): $($last.Result)$(if ($lastOk) { ", letzte erfolgreiche $(([datetime]$lastOk.Time).ToString('dd.MM.yyyy HH:mm'))" })" $rec $doc
         }
         elseif (@($d.VeeamSvc).Count) { $found = $true; & $R 'B02' 'Veeam' 'Gelb' "Dienst vorhanden ($(@($d.VeeamSvc) -join ', ')), aber kein Auftragsende (Ereignis 190) im Protokoll" 'Prüfen, ob Sicherungsaufträge eingerichtet sind und laufen.' $script:DUMonDocs.Veeam }
+        if ($d.PSObject.Properties['Aip'] -and $d.Aip) {
+            $found = $true; $a = $d.Aip
+            $nm = if ([string]$a.Product) { [string]$a.Product } else { 'ActiveImage Protector' }
+            $last = @($a.Events | Sort-Object Time -Descending)[0]
+            $lastOk = @($a.Events | Where-Object { $_.Result -in 'Success', 'Warning' } | Sort-Object Time -Descending)[0]
+            $svcTxt = if (@($a.Services).Count) { @($a.Services) -join ', ' } else { 'kein Dienst gefunden' }
+            if (-not $a.Running) { & $R 'B09' $nm 'Rot' "Dienst läuft nicht: $svcTxt" 'Dienst "ActiveImage Protector Service" starten (Starttyp Automatisch) - ohne Dienst laufen keine geplanten Sicherungen.' $script:DUMonDocs.Aip }
+            elseif (-not $last) { & $R 'B09' $nm 'Gelb' "Dienst läuft ($svcTxt), aber kein Sicherungsergebnis im Ereignisprotokoll der letzten 31 Tage" 'Ergebnis in der AIP-Konsole unter Dashboard > Aufgabenprotokoll prüfen; ggf. Ereignisprotokoll-Ausgabe in den Benachrichtigungseinstellungen einschalten.' $script:DUMonDocs.Aip }
+            else {
+                $h = if ($lastOk) { [int]($Now - [datetime]$lastOk.Time).TotalHours } else { 99999 }
+                $amp = 'Grün'; $rec = ''
+                if ($last.Result -eq 'Failed' -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzte AIP-Sicherung fehlgeschlagen oder letzte erfolgreiche älter als $max Stunden: Aufgabenprotokoll in der AIP-Konsole prüfen." }
+                elseif ($last.Result -eq 'Warning') { $amp = 'Gelb'; $rec = 'Letzte Sicherung mit Warnung: Details im Aufgabenprotokoll der AIP-Konsole.' }
+                & $R 'B09' $nm $amp "letztes Ereignis $(([datetime]$last.Time).ToString('dd.MM.yyyy HH:mm')): $($last.Result)$(if ($lastOk) { ", letzte erfolgreiche $(([datetime]$lastOk.Time).ToString('dd.MM.yyyy HH:mm'))" } else { ', keine erfolgreiche in 31 Tagen' })" $rec $script:DUMonDocs.Aip
+            }
+        }
         foreach ($fh in @($d.FileHistory)) {
             $found = $true; $h = 99999; try { if ($fh.Last) { $h = [int]($Now - [datetime]$fh.Last).TotalHours } } catch { }
             $amp = 'Grün'; $rec = ''
@@ -311,21 +353,21 @@ function Get-DUBackupFindings {
             & $R 'B07' 'Sichern und Wiederherstellen (Windows 7)' $amp "letzte erfolgreiche: $(if ($ls) { ([datetime]$ls).ToString('dd.MM.yyyy HH:mm') } else { 'keine' })" $rec $script:DUMonDocs.WinBackup
         }
         if (@($d.OneDrive).Count) { & $R 'B08' 'OneDrive-Ordnersicherung' 'Info' "Desktop/Dokumente/Bilder werden mit OneDrive synchronisiert: $(@($d.OneDrive) -join ', ')" 'Synchronisation ist keine vollständige Sicherung (Löschungen/Verschlüsselung werden mit übertragen) - zusätzlich eine Sicherung auf ein getrenntes Laufwerk einrichten.' $script:DUMonDocs.WinBackup }
-        if (@($d.Other).Count) { $found = $true; & $R 'B03' 'Andere Sicherungssoftware' 'Info' (@($d.Other) -join ', ') 'Ergebnis in der jeweiligen Konsole prüfen (DomainUpdate wertet nur Windows Server-Sicherung und Veeam aus).' '' }
+        if (@($d.Other).Count) { $found = $true; & $R 'B03' 'Andere Sicherungssoftware' 'Info' (@($d.Other) -join ', ') 'Ergebnis in der jeweiligen Konsole prüfen (DomainUpdate wertet Windows Server-Sicherung, Veeam und ActiveImage Protector aus).' '' }
         foreach ($sh in @($d.Shadows)) {
             $h = 99999; try { $h = [int]($Now - [datetime]$sh.Last).TotalHours } catch { }
             $amp = 'Grün'; $rec = ''; if ($h -gt [int]$Settings.ShadowMaxHours) { $amp = 'Gelb'; $rec = "Letzte Schattenkopie älter als $($Settings.ShadowMaxHours) Stunden: Zeitplan der Schattenkopien (Vorgängerversionen) prüfen." }
             & $R 'B04' "Schattenkopien $($sh.Volume)" $amp "$($sh.Count) Kopien, letzte $(try { ([datetime]$sh.Last).ToString('dd.MM.yyyy HH:mm') } catch { '?' })" $rec $script:DUMonDocs.Vss
         }
         if (-not $found) {
-            if (Test-DULokal) { & $R 'B05' 'Datensicherung erkannt' 'Rot' 'kein Dateiversionsverlauf, keine Windows-Sicherung, kein Veeam, keine bekannte Sicherungssoftware gefunden' 'Sicherung auf ein externes Laufwerk oder NAS einrichten (z. B. Dateiversionsverlauf oder Veeam Agent Free) und das Laufwerk danach trennen - Schattenkopien und OneDrive-Synchronisation ersetzen keine Sicherung.' $script:DUMonDocs.FileHistory }
-            else { & $R 'B05' 'Datensicherung erkannt' 'Rot' 'keine Windows Server-Sicherung, kein Veeam, keine bekannte Sicherungssoftware gefunden' 'Sicherung einrichten (z. B. Windows Server-Sicherung oder Veeam Agent) - Schattenkopien ersetzen keine Sicherung.' $script:DUMonDocs.Wsb }
+            if (Test-DULokal) { & $R 'B05' 'Datensicherung erkannt' 'Rot' 'kein Dateiversionsverlauf, keine Windows-Sicherung, kein Veeam, kein ActiveImage Protector, keine bekannte Sicherungssoftware gefunden' 'Sicherung auf ein externes Laufwerk oder NAS einrichten (z. B. Dateiversionsverlauf oder Veeam Agent Free) und das Laufwerk danach trennen - Schattenkopien und OneDrive-Synchronisation ersetzen keine Sicherung.' $script:DUMonDocs.FileHistory }
+            else { & $R 'B05' 'Datensicherung erkannt' 'Rot' 'keine Windows Server-Sicherung, kein Veeam, kein ActiveImage Protector, keine bekannte Sicherungssoftware gefunden' 'Sicherung einrichten (z. B. Windows Server-Sicherung oder Veeam Agent) - Schattenkopien ersetzen keine Sicherung.' $script:DUMonDocs.Wsb }
         }
     }
 }
 function Get-DUBackupHealth {
     <#
-    .SYNOPSIS  Prüfung der Datensicherung je Server: Windows Server-Sicherung (Get-WBSummary), Veeam (Ereignis 190), andere Sicherungssoftware, Schattenkopien. Nur lesen.
+    .SYNOPSIS  Prüfung der Datensicherung je Server: Windows Server-Sicherung (Get-WBSummary), Veeam (Ereignis 190), Actiphy ActiveImage Protector, andere Sicherungssoftware, Schattenkopien. Nur lesen.
     .EXAMPLE   Get-DUBackupHealth | Format-Table Ampel, Computer, Pruefung, Wert -AutoSize
     #>
     [CmdletBinding()] param([string[]]$ComputerName, [string]$ConfigPath, [hashtable]$Config, [pscredential]$Credential, [object[]]$Data)
