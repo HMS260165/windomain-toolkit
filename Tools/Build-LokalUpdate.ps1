@@ -42,7 +42,7 @@ function Copy-Item2([string]$From, [string]$To) {
     $d = Split-Path -Parent $To; if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
     Copy-Item -LiteralPath $From -Destination $To -Force
 }
-foreach ($f in 'Show-DomainUpdateGui.ps1', 'Start-DomainUpdate.ps1', 'LICENSE', 'Tools/Build-SBOM.ps1', 'Tools/Verknuepfungen.ps1', 'Icons/Lokal-Update-Tool.ico', '.gitattributes', '.gitignore') { Copy-Item2 (Join-Path $Root $f) (Join-Path $OutDir $f) }
+foreach ($f in 'Show-DomainUpdateGui.ps1', 'Start-DomainUpdate.ps1', 'LICENSE', 'Tools/Build-SBOM.ps1', 'Tools/Verknuepfungen.ps1', 'Tool-Aktualisieren.cmd', 'Icons/Lokal-Update-Tool.ico', '.gitattributes', '.gitignore') { Copy-Item2 (Join-Path $Root $f) (Join-Path $OutDir $f) }
 $modSrc = Join-Path $Root 'DomainUpdate'
 $skip = '^(Config[\\/](DomainUpdate\.config\.psd1|Approvals\.json|migration\.json|Backup[\\/]|Credentials[\\/])|Cache[\\/]|Reports[\\/]|Logs?[\\/]|Edition\.psd1$)'
 foreach ($f in Get-ChildItem -LiteralPath $modSrc -Recurse -File) {

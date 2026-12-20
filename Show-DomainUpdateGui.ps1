@@ -359,6 +359,9 @@ namespace DUGui34 {
         <MenuItem Name="MnuReadme" Header="Anleitung (README) öffnen"/>
         <MenuItem Name="MnuMenuMap" Header="Wo finde ich was? (Menüs und CMD-Ordner)"/>
         <Separator/>
+        <MenuItem Name="MnuSelfUpdate" Header="Nach neuer Version suchen (GitHub) …"/>
+        <MenuItem Name="MnuSelfUpdateUndo" Header="Letzte Aktualisierung des Tools rückgängig machen …"/>
+        <Separator/>
         <MenuItem Name="MnuAbout" Header="Über WinDomain Toolkit …"/>
       </MenuItem>
     </Menu>
@@ -4582,6 +4585,7 @@ $ui.MnuMenuMap.Add_Click({ try {
         [pscustomobject]@{ Menü = 'Prüfen und Überwachen'; Aufgaben = 'AD-Hygiene, Geräte-Hygiene, Sicherheitsampel, Freigaben, Zertifikate, Datensicherung, Monatsbericht'; Ordner = 'AD-Hygiene\, Geraete-Hygiene\, Ueberwachung\' }
         [pscustomobject]@{ Menü = 'Sicherheit'; Aufgaben = 'LAPS (WS_Admin), gMSA, Skripte signieren, WinRM über HTTPS'; Ordner = 'Geraete-Hygiene\LAPS-Einrichten.cmd, Einrichtung\' }
         [pscustomobject]@{ Menü = 'Einrichtung'; Aufgaben = 'Worker, WinRM, Server-Cache, RSAT, Rechner außerhalb der Domäne, Notfall-Einrichtung'; Ordner = 'Einrichtung\, Tools\' }
+        [pscustomobject]@{ Menü = 'Hilfe'; Aufgaben = 'Nach neuer Version suchen (GitHub), nach Genehmigung installieren, letzte Aktualisierung rückgängig machen'; Ordner = 'Tool-Aktualisieren.cmd' }
     )
     Show-TableWindow 'Wo finde ich was? Menüs und CMD-Ordner' $rows @('Menü', 'Aufgaben', 'Ordner')
 } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
@@ -4991,7 +4995,7 @@ $subIcons = @{
     BtnRGpo = 0xE8D7; BtnRRemote = 0xE703; BtnRLocal = 0xE7F4; MnuMgmtIP = 0xE774
     MnuCacheInit = 0xE710; MnuCacheStatus = 0xEDA2; MnuCacheOpen = 0xE838
     MnuKev = 0xE72C; MnuVulnInfo = 0xE946; MnuGmsa = 0xE77B; MnuSign = 0xE8D7; MnuHttps = 0xE72E
-    MnuReadme = 0xE897; MnuAbout = 0xE946; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuApprovals = 0xE8FB; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E; MnuClientCheck = 0xE9D9; MnuClientCheckLast = 0xE81C; MnuWorkerGpo = 0xE7C3
+    MnuReadme = 0xE897; MnuAbout = 0xE946; MnuSelfUpdate = 0xE895; MnuSelfUpdateUndo = 0xE7A7; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuApprovals = 0xE8FB; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E; MnuClientCheck = 0xE9D9; MnuClientCheckLast = 0xE81C; MnuWorkerGpo = 0xE7C3
 }
 try {
     foreach ($top in @($ui.MainMenu.Items)) {
@@ -5281,6 +5285,108 @@ function Set-LokalMode {
 # Fenstersymbol (Taskleiste, Alt+Tab) passend zur Ausgabe
 try { $icoFile = Join-Path $scriptDir $(if ($script:IsLokal) { 'Icons\Lokal-Update-Tool.ico' } else { 'Icons\WinDomain-Toolkit.ico' }); if (Test-Path -LiteralPath $icoFile) { $window.Icon = [System.Windows.Media.Imaging.BitmapFrame]::Create((New-Object System.Uri($icoFile))) } } catch { }
 if ($script:IsLokal) { try { Set-LokalMode } catch { Add-Log "Hinweis: Lokal-Modus: $(Get-ErrText $_)" } }
+
+# --- v5.6: Selbstaktualisierung aus GitHub (Abfrage beim Start, Anzeige, Installation erst nach Genehmigung)
+function Restart-Gui {
+    $a = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$(Join-Path $scriptDir 'Show-DomainUpdateGui.ps1')`" -ConfigPath `"$($ui.TxtConfig.Text)`"$(if ($Local) { ' -Local' })"
+    Start-Process -FilePath 'powershell.exe' -ArgumentList $a
+    $window.Close()
+}
+function Show-SelfUpdateOffer($Info) {
+    $x = [xml]@"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Neue Version verfügbar" Width="720" Height="560" WindowStartupLocation="CenterOwner" FontFamily="Segoe UI" FontSize="13">
+  <DockPanel Margin="14">
+    <TextBlock Name="UHead" DockPanel.Dock="Top" FontSize="17" FontWeight="Bold" TextWrapping="Wrap"/>
+    <TextBlock Name="UInfo" DockPanel.Dock="Top" TextWrapping="Wrap" Margin="0,6,0,8"/>
+    <WrapPanel DockPanel.Dock="Bottom" HorizontalAlignment="Right" Margin="0,10,0,0">
+      <Button Name="UPage" Content="Release-Seite öffnen" Padding="12,4" Margin="0,0,8,0"/>
+      <Button Name="USkip" Content="Diese Version überspringen" Padding="12,4" Margin="0,0,8,0"/>
+      <Button Name="ULater" Content="Später" Padding="12,4" Margin="0,0,8,0" IsCancel="True"/>
+      <Button Name="UOk" Content="Genehmigen und installieren" Padding="12,4" FontWeight="Bold"/>
+    </WrapPanel>
+    <TextBlock DockPanel.Dock="Bottom" TextWrapping="Wrap" Foreground="#555" Margin="0,8,0,0" Text="Vor dem Tausch werden ZIP und Prüfsumme (SHA-512) geprüft und alle geänderten Programmdateien gesichert (Hilfe › Letzte Aktualisierung rückgängig machen). Konfiguration, Freigaben, Sperrliste, Zugangsdaten, Cache und Berichte bleiben unverändert. Danach startet die Oberfläche neu."/>
+    <TextBox Name="UNotes" IsReadOnly="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="12"/>
+  </DockPanel>
+</Window>
+"@
+    $w = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $x)); $w.Owner = $window
+    $c = @{}; foreach ($n in 'UHead', 'UInfo', 'UNotes', 'UPage', 'USkip', 'ULater', 'UOk') { $c[$n] = $w.FindName($n) }
+    $c.UHead.Text = "$($Info.Product) $($Info.Latest) ist verfügbar (installiert: $($Info.Installed))"
+    $pub = ''; try { if ($Info.Published) { $pub = ' vom ' + ([datetime]$Info.Published).ToString('dd.MM.yyyy') } } catch { }
+    $c.UInfo.Text = "Release $($Info.Latest)$pub aus github.com/$($Info.Repository), Datei $($Info.ZipName) ($($Info.ZipSizeKB) KB)$(if (@($Info.NewerVersions).Count -gt 1) { ". Enthält die Versionen $(@($Info.NewerVersions) -join ', ')." } else { '.' })$(if (-not $Info.HasChecksum) { "`nACHTUNG: Das Release hat keine Prüfsumme (.sha512) - Installation nicht möglich." })"
+    $c.UNotes.Text = $(if ($Info.Notes) { $Info.Notes } else { '(keine Release-Notes)' })
+    $c.UOk.IsEnabled = [bool]$Info.HasChecksum
+    $w.Tag = 'Later'
+    $c.UPage.Tag = [string]$Info.Url
+    $c.UPage.Add_Click({ try { Start-Process $this.Tag } catch { } })
+    $c.USkip.Add_Click({ $w = [System.Windows.Window]::GetWindow($this); $w.Tag = 'Skip'; $w.Close() })
+    $c.UOk.Add_Click({ $w = [System.Windows.Window]::GetWindow($this); $w.Tag = 'Install'; $w.Close() })
+    [void]$w.ShowDialog()
+    switch ([string]$w.Tag) {
+        'Install' { Start-SelfUpdateInstall }
+        'Skip'    { try { Set-DUSelfUpdateSkip -Version $Info.Latest; Add-Log "Version $($Info.Latest) wird nicht mehr automatisch angeboten (Hilfe › Nach neuer Version suchen zeigt sie weiterhin)." } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } }
+        default   { Add-Log "Neue Version $($Info.Latest) verfügbar - später installieren über Hilfe › Nach neuer Version suchen." }
+    }
+}
+function Start-SelfUpdateCheck([switch]$Manual) {
+    $script:selfUpdManual = [bool]$Manual
+    Start-Detached -Command 'Get-DUSelfUpdate' -Params @{ ConfigPath = $ui.TxtConfig.Text } -Label 'Suche neue Version auf GitHub …' -OnDone { param($o)
+        $manual = $script:selfUpdManual
+        $info = @($o) | Where-Object { $_ -and $_.PSObject.Properties['UpdateAvailable'] } | Select-Object -Last 1
+        if (-not $info) {
+            $msg = "Versionsprüfung auf GitHub nicht möglich$(if ($script:lastDetachedError) { ": $($script:lastDetachedError)" }). Internet/Proxy prüfen (SelfUpdate.Proxy)."
+            Add-Log $msg; if ($manual) { [System.Windows.MessageBox]::Show($msg, 'Nach neuer Version suchen', 'OK', 'Warning') | Out-Null }; return
+        }
+        if (-not $info.UpdateAvailable) {
+            Add-Log "$($info.Product) ist aktuell ($($info.Installed); neueste auf GitHub: $(if ($info.Latest) { $info.Latest } else { '-' }))."
+            if ($manual) { [System.Windows.MessageBox]::Show("$($info.Product) ist aktuell.`n`nInstalliert: $($info.Installed)`nNeueste auf GitHub: $(if ($info.Latest) { $info.Latest } else { '-' })", 'Nach neuer Version suchen', 'OK', 'Information') | Out-Null }
+            return
+        }
+        $mode = 'Ask'; try { $m = [string](Get-Config).SelfUpdate.Mode; if ($m) { $mode = $m } } catch { }
+        if (-not $manual -and ($info.Skipped -or $mode -eq 'Notify')) { Add-Log "Neue Version $($info.Latest) verfügbar$(if ($info.Skipped) { ' (übersprungen)' }) - Hilfe › Nach neuer Version suchen."; return }
+        Show-SelfUpdateOffer $info
+    }
+}
+function Start-SelfUpdateInstall {
+    if ($state.PS) { [System.Windows.MessageBox]::Show('Es läuft gerade ein Update-Lauf. Bitte erst danach aktualisieren.', 'Tool aktualisieren', 'OK', 'Warning') | Out-Null; return }
+    Start-Detached -Command 'Install-DUSelfUpdate' -Params @{ ConfigPath = $ui.TxtConfig.Text; Confirm = $false } -Label 'Lade und installiere neue Version des Tools …' -OnDone { param($o)
+        $r = @($o) | Where-Object { $_ -and $_.PSObject.Properties['Installed'] } | Select-Object -Last 1
+        if (-not $r) { [System.Windows.MessageBox]::Show("Aktualisierung nicht möglich:`n`n$($script:lastDetachedError)`n`nDie bisherige Version bleibt unverändert.", 'Tool aktualisieren', 'OK', 'Error') | Out-Null; return }
+        if (-not $r.Installed) { [System.Windows.MessageBox]::Show($r.Message, 'Tool aktualisieren', 'OK', 'Information') | Out-Null; return }
+        $q = "Aktualisiert: $($r.From) → $($r.To) ($($r.Files) Dateien).`nSicherung: $($r.Backup)$(if (@($r.Hints).Count) { "`n`n" + (@($r.Hints) -join "`n") })`n`nOberfläche jetzt neu starten?"
+        if ([System.Windows.MessageBox]::Show($q, 'Tool aktualisieren', 'YesNo', 'Question', 'Yes') -eq 'Yes') { Restart-Gui }
+        else { Add-Log 'Die neue Version gilt nach dem nächsten Start der Oberfläche.' }
+    }
+}
+function Show-SelfUpdateNotice($n) {
+    $t = if ($n.Restored) { "Das Tool wurde auf $($n.To) zurückgesetzt." } else { "Das Tool wurde von $($n.From) auf $($n.To) aktualisiert ($($n.Files) Dateien)." }
+    Add-Log $t
+    $hint = @($n.Hints) -join "`n"
+    $pkg = ''; try { $pkg = [string](Get-Config).Deployment.PackageShare } catch { }
+    if ($n.WorkerChanged -and -not $script:IsLokal -and $pkg) {
+        if ([System.Windows.MessageBox]::Show("$t`n`nDer Worker für die Clients hat sich geändert. Client-Paket auf $pkg jetzt neu veröffentlichen? Die Clients holen sich die neue Version dann selbst (GPO).", 'Tool aktualisiert', 'YesNo', 'Question', 'Yes') -eq 'Yes') {
+            Start-Detached -Command 'Publish-DUWorkerPackage' -Params @{ ConfigPath = $ui.TxtConfig.Text } -Label 'Veröffentliche Client-Paket …'
+        }
+        return
+    }
+    [System.Windows.MessageBox]::Show("$t$(if ($hint) { "`n`n$hint" })`n`nSicherung der vorherigen Version: $($n.Backup)", 'Tool aktualisiert', 'OK', 'Information') | Out-Null
+}
+$ui.MnuSelfUpdate.Add_Click({ try { Start-SelfUpdateCheck -Manual } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuSelfUpdateUndo.Add_Click({ try {
+    $b = @(Get-DUSelfUpdateBackup) | Select-Object -First 1
+    if (-not $b) { [System.Windows.MessageBox]::Show('Es gibt keine Sicherung einer Aktualisierung.', 'Aktualisierung rückgängig machen', 'OK', 'Information') | Out-Null; return }
+    if ([System.Windows.MessageBox]::Show("Zurück auf Version $($b.Von)?`n`nAktualisierung $($b.Von) → $($b.Auf) vom $(([datetime]$b.Datum).ToString('dd.MM.yyyy HH:mm')):`n$($b.Geaendert) Dateien werden zurückgesichert, $($b.Neu) neue Dateien entfernt. Konfiguration und Daten bleiben unverändert.`nVersion $($b.Auf) wird danach nicht mehr automatisch angeboten.", 'Aktualisierung rückgängig machen', 'YesNo', 'Warning', 'No') -ne 'Yes') { return }
+    if ($state.PS) { [System.Windows.MessageBox]::Show('Es läuft gerade ein Update-Lauf. Bitte erst danach.', 'Aktualisierung rückgängig machen', 'OK', 'Warning') | Out-Null; return }
+    $r = Restore-DUSelfUpdate -Backup $b.Backup -Confirm:$false
+    $q = "$($r.Message)$(if (@($r.Errors).Count) { "`n`nFehler:`n$(@($r.Errors) -join "`n")" })`n`nOberfläche jetzt neu starten?"
+    if ([System.Windows.MessageBox]::Show($q, 'Aktualisierung rückgängig machen', 'YesNo', 'Question', 'Yes') -eq 'Yes') { Restart-Gui }
+} catch { Add-Log "FEHLER: $(Get-ErrText $_)"; [System.Windows.MessageBox]::Show($_.Exception.Message, 'Aktualisierung rückgängig machen', 'OK', 'Error') | Out-Null } })
+$window.Add_ContentRendered({
+    if ($script:selfUpdStarted) { return }; $script:selfUpdStarted = $true
+    try { $n = Get-DUSelfUpdateNotice; if ($n) { Show-SelfUpdateNotice $n } } catch { Add-Log "Hinweis: Meldung zur Aktualisierung: $(Get-ErrText $_)" }
+    try { if (Test-DUSelfUpdateDue -Config (Get-Config)) { Start-SelfUpdateCheck } } catch { Add-Log "Hinweis: automatische Versionsprüfung: $(Get-ErrText $_)" }
+})
 
 $window.Add_Closing({
     if ($state.PS) {

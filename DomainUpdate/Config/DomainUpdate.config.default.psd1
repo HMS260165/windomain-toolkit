@@ -296,4 +296,17 @@
         ResultShare  = ''   # z. B. '\\SRV01\DomainUpdate$\Results'  (Domänencomputer: Ändern)
         PackageShare = ''   # z. B. '\\SRV01\DomainUpdate$\Client'   (Domänencomputer: Lesen)
     }
+
+    # -------------------------------------------------------------------------
+    # Selbstaktualisierung aus GitHub (ab v5.6.0): neue Version suchen, anzeigen,
+    # erst nach Genehmigung installieren (Hilfe > Nach neuer Version suchen,
+    # Tool-Aktualisieren.cmd). Konfiguration und Daten werden nie überschrieben.
+    # -------------------------------------------------------------------------
+    SelfUpdate = @{
+        Mode              = 'Ask'        # Ask = beim Start der Oberfläche prüfen und zur Genehmigung anzeigen, Notify = nur Hinweis im Protokoll, Off = nicht automatisch prüfen
+        IntervalHours     = 24           # höchstens so oft automatisch nachsehen
+        IncludePrerelease = $false       # auch Vorabversionen anbieten
+        Repository        = ''           # leer = Projekt des Moduls auf GitHub (Besitzer/Name)
+        Proxy             = ''           # leer = Vulnerability.Proxy bzw. direkt
+    }
 }
