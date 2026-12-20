@@ -595,6 +595,12 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.5.0: Datensicherung mit Actiphy ActiveImage Protector
+
+- Die **Prüfung der Datensicherung** (Menü *Überwachung → Datensicherung*, `Get-DUBackupHealth`) erkennt jetzt **Actiphy ActiveImage Protector** (z. B. AIP 2022 Virtual Edition / MSP): installiertes Produkt mit Version, Dienst *ActiveImage Protector Service* und die Aufgabenergebnisse der letzten 31 Tage aus dem Ereignisprotokoll (Anwendung bzw. eigene Actiphy-Protokolle).
+- Bewertung (Prüfung **B09**): Rot, wenn der Dienst nicht läuft, der letzte Lauf fehlgeschlagen ist oder die letzte erfolgreiche Sicherung älter als `BackupMaxHours` ist; Gelb bei Warnung oder wenn kein Ergebnis im Ereignisprotokoll steht (dann im AIP-Aufgabenprotokoll prüfen); sonst Grün. Die DC-Prüfung „Sicherungssoftware auf den DCs“ kennt AIP ebenfalls.
+- Gilt auch für das Lokal-Update-Tool und für WinDomain Toolkit Plus (Auftrag „Datensicherung prüfen“), sobald dort diese Toolkit-Version liegt.
+
 ## Neu in v5.4.0: Netzwerkplan auch im Lokal-Update-Tool
 
 - **Lokal-Update-Tool 1.2.0** hat jetzt das Menü *Netzwerk → Netzwerk scannen und grafisch anzeigen (Netzwerkplan)* und die Startdatei `Netzwerk\Netzwerkplan.cmd`. Gescannt werden die Netze dieses Computers (Ping, Namen, MAC-Hersteller, offene Standard-Ports, SNMP nur lesend); angezeigt wie im Toolkit: Internet › Router › Netz › Geräte nach Art, neue/unbekannte Geräte markiert, Erreichbarkeit live, Export HTML/PDF. Der eigene PC ist als *dieser PC* gekennzeichnet; Klick darauf öffnet seine Systemdetails.
