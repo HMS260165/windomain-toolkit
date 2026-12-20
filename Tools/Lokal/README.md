@@ -86,8 +86,8 @@ Export-DUNetworkMap -Format Html,Pdf -Open                  # Netzwerkplan speic
 
 ## Updates
 
-Ab 1.3.0 aktualisiert sich das Tool selbst aus [Releases](https://github.com/HMS260165/lokal-update-tool/releases): Die Oberfläche sieht beim Start höchstens einmal täglich nach, zeigt eine neue Version mit Release-Notes an und installiert sie **erst nach Genehmigung** (*Genehmigen und installieren*, *Später* oder *Diese Version überspringen*). Von Hand: *Hilfe → Nach neuer Version suchen (GitHub)* oder `Tool-Aktualisieren.cmd` im Hauptordner.
+Ab 1.4.0 aktualisiert sich das Tool selbst aus [Releases](https://github.com/HMS260165/lokal-update-tool/releases): Die Oberfläche sieht beim Start höchstens einmal täglich nach, zeigt eine neue Version mit Release-Notes an und installiert sie **erst nach Genehmigung** (*Genehmigen und installieren*, *Später* oder *Diese Version überspringen*). Von Hand: *Hilfe → Nach neuer Version suchen (GitHub)* oder `Tool-Aktualisieren.cmd` im Hauptordner.
 
 Geprüft werden Prüfsumme (`.sha512` des Releases), Modul und Ausgabe. Ausgetauscht werden nur Programmdateien; die eigene Konfiguration (`DomainUpdate.config.psd1`), Freigaben, gespeicherte Werte und Berichte bleiben unverändert. Vorher wird gesichert, *Hilfe → Letzte Aktualisierung rückgängig machen* stellt die vorige Version wieder her. Abschalten: in der Konfiguration `SelfUpdate = @{ Mode = 'Off' }`.
 
-Ältere Versionen (bis 1.2.x) einmalig von Hand aktualisieren: ZIP laden und über den vorhandenen Ordner entpacken.
+Ältere Versionen (bis 1.3.x) einmalig von Hand aktualisieren: ZIP laden und über den vorhandenen Ordner entpacken.

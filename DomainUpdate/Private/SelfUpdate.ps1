@@ -1,5 +1,5 @@
 ﻿# =============================================================================
-# Selbstaktualisierung aus GitHub (ab v5.6.0 / Lokal 1.3.0)
+# Selbstaktualisierung aus GitHub (ab v5.6.0 / Lokal 1.4.0)
 #   Get-DUSelfUpdate          neue Version auf GitHub suchen (ändert nichts)
 #   Install-DUSelfUpdate      nach Genehmigung installieren (Vorschau mit -WhatIf)
 #   Restore-DUSelfUpdate      letzte Aktualisierung rückgängig machen
