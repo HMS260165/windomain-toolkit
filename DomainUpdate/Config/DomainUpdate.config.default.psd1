@@ -309,4 +309,18 @@
         Repository        = ''           # leer = Projekt des Moduls auf GitHub (Besitzer/Name)
         Proxy             = ''           # leer = Vulnerability.Proxy bzw. direkt
     }
+
+    # -------------------------------------------------------------------------
+    # Loganalyse (ab v5.7.0): Ereignisprotokolle der Arbeitsstationen und Server
+    # nach Regeln L01-L34 auswerten (Get-DULogRule zeigt alle Regeln). Nur lesen.
+    # -------------------------------------------------------------------------
+    LogAnalysis = @{
+        Days       = 7       # Zeitraum in Tagen
+        MaxEvents  = 500     # höchstens so viele Ereignisse je Regel und Computer (Anzahl dann mit "+")
+        TopErrors  = 10      # häufigste Fehler ohne eigene Regel je Computer (0 = aus)
+        TopYellow  = 50      # ab so vielen gleichen Fehlern Gelb
+        MinLogDays = 7       # Protokolle, die weniger Tage zurückreichen, gelten als zu klein
+        Disabled   = @()     # Regeln abschalten, z. B. @('L27', 'L14')
+        Thresholds = @{}     # eigene Schwellen Gelb/Rot, z. B. @{ L15 = @(50, 500) }
+    }
 }

@@ -27,6 +27,7 @@ Lizenz: [MIT](LICENSE). Fehler und Wünsche gern als [Issue](https://github.com/
 | **Automatisches Update** | Zeitplan (täglich oder an Wochentagen, Uhrzeit), installieren oder nur prüfen, **optional mit Treibern**, winget an/aus, Neustart aus / nur wenn nötig / immer, PC aus dem Energiesparmodus wecken, Lauf wird nachgeholt, wenn der PC zum Termin aus war |
 | Neustart | jetzt, geplant oder wiederkehrend – wartet immer, bis laufende Installationen fertig sind |
 | Software | installieren, deinstallieren, Inventar; Treiber und BIOS (Dell Command Update) |
+| Loganalyse | Ereignisprotokolle nach Regeln auswerten (Datenträger, Abstürze, Bluescreens, Dienste, Updates, Fehlanmeldungen, Defender, PowerShell) mit Ampel, häufigste Fehler, Protokollgröße; Ereignisse suchen |
 | Gerät prüfen | Sicherheit, Betrieb und Härtung mit Ampel und Herstellerlink (Defender, Firewall, BitLocker, Secure Boot, TPM, Kontosperre, SMBv1, Speicherplatz, Ereignisse …) |
 | Sicherheitsvorlagen | Defender, Microsoft 365 Apps, Edge, Chrome nach Hersteller-Baseline (Basis / Empfohlen / Streng) direkt lokal setzen, rückgängig machbar. Eigene Werte werden gespeichert, bleiben änderbar und lassen sich jederzeit erneut setzen |
 | Kennwortrichtlinie | lokale Kennwort- und Sperrrichtlinie nach Microsoft-Empfehlung, BSI-Orientierung oder eigenen Werten (werden gemerkt und beim nächsten Mal vorbelegt) |
@@ -53,6 +54,7 @@ LokalUpdate\
 ├─ Pruefung\
 │  ├─ Geraete-Pruefung.cmd           diesen Computer prüfen (Ampel, Empfehlung, Link), Bericht HTML/PDF/CSV
 │  ├─ Datensicherung-Zertifikate.cmd Datensicherung und ablaufende Zertifikate
+│  ├─ Loganalyse.cmd                 Ereignisprotokolle auswerten (Regeln mit Ampel), Ereignisse suchen
 │  └─ System-Details.cmd             Systemdetails als HTML-Bericht
 ├─ Sicherheit\
 │  ├─ Sicherheitsvorlagen.cmd        Defender/Office/Edge/Chrome prüfen und setzen
@@ -80,6 +82,8 @@ Test-DULocalBaseline -Level Empfohlen
 Test-DULocalPasswordPolicy -Profile Microsoft
 Get-DULocalAccount
 Get-DUDeviceHealth
+Get-DULogAnalysis -Days 7                                   # Ereignisprotokolle auswerten
+Search-DUEventLog -Level Kritisch, Fehler -Hours 24         # Ereignisse suchen
 Get-DUDomainDoc                                             # Netzwerk scannen (Netze dieses Computers; -Subnet 192.168.1.0/24)
 Export-DUNetworkMap -Format Html,Pdf -Open                  # Netzwerkplan speichern und öffnen
 ```
