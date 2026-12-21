@@ -79,6 +79,12 @@ function Install-DUClientCore {
         $oldVer = if ($oldText) { Get-DUVersionFromText $oldText } else { '' }
         $oldJob = if (Test-Path $jobPath) { (Get-Content $jobPath -Raw -Encoding UTF8).Trim() } else { '' }
         $task   = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+        # ab v5.8: nie auf eine ältere Version zurückfallen (z. B. veraltetes Paket auf der GPO-Freigabe, während der Server schon neuer verteilt hat)
+        $nv = $null; $ov = $null; [void][version]::TryParse($newVer, [ref]$nv); [void][version]::TryParse($oldVer, [ref]$ov)
+        if (-not $Force -and $nv -and $ov -and $ov -gt $nv) {
+            $steps.Add("installierter Worker v$oldVer ist neuer als die Quelle v$newVer - bleibt")
+            $WorkerText = $oldText; $newVer = $oldVer
+        }
         $out.Version = $newVer; $out.PreviousVersion = $oldVer
 
         $job = $JobJson | ConvertFrom-Json

@@ -596,6 +596,13 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.8.0: Installierte Worker werden bei jedem Scan und Update mitgezogen
+
+- Bei jedem **Scan (Update-Prüfung)** und jeder **Installation** prüft das Toolkit auf jedem erreichten Client, ob dort der Worker dauerhaft installiert ist (geplanter Task *DomainUpdate-Scheduled*). Wenn ja, wird er auf die aktuelle Version gebracht: `Worker.ps1`, `version.txt`, `job-scheduled.json` (Zeitplan-Einstellungen) und der Task. Ist schon alles aktuell, passiert nichts. Im Protokoll steht je Client „Installierter Worker von vX auf vY aktualisiert“; ein Fehler dabei bricht den eigentlichen Lauf nicht ab.
+- Ist `Deployment.PackageShare` gesetzt (Verteilung per GPO), veröffentlicht das Toolkit vor dem Lauf das Client-Paket neu, sobald dort ein älterer Worker, ein älterer Installer oder andere Zeitplan-Einstellungen liegen. So fallen die Clients bei der täglichen GPO-Prüfung nicht auf die alte Version zurück. Eine **neuere** Version auf der Freigabe bleibt unverändert.
+- Der Client-Installer ersetzt einen installierten Worker nie mehr durch eine **ältere** Version (außer mit `-Force`).
+- Abschalten: `Deployment.AutoUpgradeWorker = $false`.
+
 ## Neu in v5.7.0: Loganalyse der Arbeitsstationen und Server
 
 - Menü *Prüfen und Überwachen → Loganalyse (Ereignisprotokolle)* bzw. `Ueberwachung\Loganalyse.cmd`: liest die Ereignisprotokolle der angehakten (oder aller) Computer per WinRM und wertet sie nach **festen Regeln L01-L34** aus. Nur lesen, es wird nichts geändert.

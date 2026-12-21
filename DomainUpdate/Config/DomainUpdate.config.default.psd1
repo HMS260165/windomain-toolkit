@@ -295,6 +295,7 @@
         }
         ResultShare  = ''   # z. B. '\\SRV01\DomainUpdate$\Results'  (Domänencomputer: Ändern)
         PackageShare = ''   # z. B. '\\SRV01\DomainUpdate$\Client'   (Domänencomputer: Lesen)
+        AutoUpgradeWorker = $true   # bei jedem Scan/Update installierte Worker auf die aktuelle Version bringen und das Client-Paket auf PackageShare aktuell halten
     }
 
     # -------------------------------------------------------------------------
