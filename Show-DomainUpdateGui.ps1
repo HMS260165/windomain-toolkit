@@ -308,6 +308,12 @@ namespace DUGui34 {
         <Separator/>
         <MenuItem Name="MnuCerts" Header="Ablaufende Zertifikate …"/>
         <MenuItem Name="MnuBackup" Header="Datensicherung (Windows Server-Sicherung, Veeam, Schattenkopien) …"/>
+        <MenuItem Name="GrpLog" Header="Loganalyse (Ereignisprotokolle)">
+          <MenuItem Name="MnuLogAnalysis" Header="Analysieren (angehakte oder alle Computer) …"/>
+          <MenuItem Name="MnuLogLast" Header="Letztes Ergebnis anzeigen"/>
+          <MenuItem Name="MnuLogSearch" Header="Ereignisse suchen …"/>
+          <MenuItem Name="MnuLogReport" Header="Bericht (HTML/CSV)"/>
+        </MenuItem>
         <MenuItem Name="MnuMonReport" Header="Überwachungsbericht: Updates, Zertifikate, Datensicherung …"/>
         <Separator/>
         <MenuItem Name="MnuSecMonthly" Header="Monatlicher Sicherheitsbericht (alle Bereiche): jetzt erstellen …"/>
@@ -4370,6 +4376,57 @@ $ui.MnuVulnOverview.Add_Click({ try { Start-VulnOverview } catch { Add-Log "FEHL
 $ui.MnuCerts.Add_Click({ try { Start-CertCheck } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuBackup.Add_Click({ try { Start-BackupCheck } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuMonReport.Add_Click({ try { Start-MonReport } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+# ------------------------------ Loganalyse (v5.7) ------------------------------
+function Get-LogTargets {
+    if ($script:IsLokal) { return , @($env:COMPUTERNAME) }
+    $t = @(Get-SelectedClients | ForEach-Object Target)
+    if ($t) { return , $t }
+    if ([System.Windows.MessageBox]::Show("Keine Computer angehakt.`n`nEreignisprotokolle aller Computer aus dem AD auswerten (Arbeitsstationen und Server)? Das kann je nach Anzahl einige Minuten dauern.", 'Loganalyse', 'YesNo', 'Question', 'No') -ne 'Yes') { return $null }
+    , @()
+}
+function Start-LogAnalysis {
+    $t = Get-LogTargets; if ($null -eq $t) { return }
+    $days = Show-Input "Zeitraum in Tagen (1-90):" 'Loganalyse' '7'
+    if (-not $days) { return }
+    if ($days -notmatch '^\d+$' -or [int]$days -lt 1 -or [int]$days -gt 90) { [System.Windows.MessageBox]::Show('Bitte eine Zahl von 1 bis 90 eingeben.', 'Loganalyse') | Out-Null; return }
+    $p = @{ ConfigPath = $ui.TxtConfig.Text; Days = [int]$days }; if ($t) { $p.ComputerName = $t }
+    Start-Detached -Command 'Get-DULogAnalysis' -Params $p -Label "Loganalyse läuft ($(if ($t) { "$(@($t).Count) Computer" } else { 'alle Computer' }), $days Tage) …" -OnDone { param($out) if (-not $script:lastDetachedError) { $script:logRows = @($out | Where-Object { $_.Ampel }); Show-LogGrid } }
+}
+function Show-LogGrid {
+    Show-ActionGrid 'Loganalyse: Ereignisprotokolle' { @($script:logRows) } @('@Ampel=Status', 'Computer', 'Bereich', 'Pruefung=Prüfung', 'Anzahl', 'Zeitraum', 'Details') @(
+        @{ Label = 'Ereignisse anzeigen'; Icon = 0xE8A5; NeedSel = $true; Default = $true; When = { param($s) [string]@($s)[0].Id -match '^L(0[1-9]|[1-8]\d)$' }; Act = { param($s) $r = @($s)[0]; Start-LogSearchRun @{ ComputerName = @([string]$r.Computer); Rule = [string]$r.Id; Hours = 720; MaxEvents = 300 } "$($r.Computer): $($r.Pruefung)" } }
+        @{ Label = 'Anleitung öffnen'; Icon = 0xE897; NeedSel = $true; When = { param($s) [bool]@($s)[0].Doku }; Act = { param($s) Start-Process @($s)[0].Doku } }
+        @{ Label = 'Bericht (HTML/CSV)'; Icon = 0xE8A5; NoMenu = $true; Act = { param($s) Start-LogReport } }
+        @{ Label = 'Neu prüfen'; Icon = 0xE72C; NoMenu = $true; Act = { param($s) Start-LogAnalysis } }
+    ) 'Nur lesen. Je Computer eine Zusammenfassung, darunter jede Regel mit Treffern (Rot/Gelb ab den Schwellen in LogAnalysis.Thresholds, Info = nur zur Kenntnis), häufige Fehler ohne eigene Regel (L99) und zu kleine Protokolle (L90). "Ereignisse anzeigen" listet die Ereignisse hinter einer Zeile.' { param($r)
+        "$($r.Computer) - $($r.Pruefung) ($($r.Ampel), $($r.Id))`nAnzahl: $($r.Anzahl)  Zeitraum: $($r.Zeitraum)$(if ($r.Details) { "`nDetails: $($r.Details)" })$(if ($r.Beispiel) { "`nBeispiel: $($r.Beispiel)" })$(if ($r.Empfehlung) { "`nEmpfehlung: $($r.Empfehlung)" })$(if ($r.Doku) { "`nLink: $($r.Doku)" })" }
+}
+function Start-LogSearchRun([hashtable]$P, [string]$What) {
+    Start-Detached -Command 'Search-DUEventLog' -Params $P -Label "Suche Ereignisse ($What) …" -OnDone { param($out) if (-not $script:lastDetachedError) { $script:logSearchRows = @($out | Where-Object { $_ }); Show-ActionGrid 'Ereignisse' { @($script:logSearchRows) } @('Computer', 'Zeit', 'Ebene', 'Protokoll', 'Quelle', 'Id', 'Meldung') @() "Neueste zuerst. Zeile anklicken zeigt die ganze Meldung unten." { param($r) "$($r.Computer)  $($r.Zeit)  $($r.Ebene)`n$($r.Protokoll) / $($r.Quelle) / Ereignis $($r.Id)`n`n$($r.Meldung)" } } }
+}
+function Start-LogSearch {
+    $def = if ($script:IsLokal) { $env:COMPUTERNAME } else { (@(Get-SelectedClients | ForEach-Object Target) -join ', ') }
+    $pc = if ($script:IsLokal) { $env:COMPUTERNAME } else { Show-Input "Computer (mehrere mit Komma):" 'Ereignisse suchen' $def }
+    if (-not $pc) { return }
+    $logs = Show-Input "Protokolle (mit Komma), z. B. System, Application, Security, Microsoft-Windows-Windows Defender/Operational:" 'Ereignisse suchen' 'System, Application'
+    if (-not $logs) { return }
+    $q = Show-Input "Suchbegriff (Text in Meldung oder Quelle) oder Ereignis-Id(s) mit Komma, z. B. 4625, 4740.`nLeer = alle Fehler und kritischen Ereignisse." 'Ereignisse suchen' ''
+    if ($null -eq $q) { return }
+    $h = Show-Input "Zeitraum in Stunden (1-720):" 'Ereignisse suchen' '24'
+    if (-not $h -or $h -notmatch '^\d+$' -or [int]$h -lt 1 -or [int]$h -gt 720) { return }
+    $p = @{ ComputerName = @($pc -split '\s*,\s*' | Where-Object { $_ }); LogName = @($logs -split '\s*,\s*' | Where-Object { $_ }); Hours = [int]$h; MaxEvents = 500 }
+    if ($q -match '^\s*\d+(\s*,\s*\d+)*\s*$') { $p.Id = @($q -split '\s*,\s*' | Where-Object { $_ } | ForEach-Object { [int]$_ }) }
+    elseif ($q) { $p.Text = $q.Trim() } else { $p.Level = @('Kritisch', 'Fehler') }
+    Start-LogSearchRun $p "$($p.ComputerName.Count) Computer, $h Std."
+}
+function Start-LogReport {
+    Start-Detached -Command 'Export-DULogAnalysisReport' -Params @{ Cached = $true; ConfigPath = $ui.TxtConfig.Text } -Label 'Erstelle Bericht Loganalyse …' -OnDone {
+        param($out) $f = @($out | Where-Object { $_.FullName })[0]; if ($f) { $h = Join-Path $f.FullName 'Loganalyse.html'; if (Test-Path $h) { Start-Process $h } } }
+}
+$ui.MnuLogAnalysis.Add_Click({ try { Start-LogAnalysis } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuLogLast.Add_Click({ try { $script:logRows = @(Get-DULogAnalysis -Cached -ConfigPath $ui.TxtConfig.Text); Show-LogGrid } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuLogSearch.Add_Click({ try { Start-LogSearch } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuLogReport.Add_Click({ try { Start-LogReport } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 # ------------------------------ Freigaben: Funktionsupdates und Hauptversionen (v5.1) ------------------------------
 function Get-ApprovalScopeGui([string]$Title, [string]$Default = '') {
     # Bereich abfragen: leer = alle, sonst Ringnamen und/oder Computer (Komma)
@@ -4582,7 +4639,7 @@ $ui.MnuMenuMap.Add_Click({ try {
         [pscustomobject]@{ Menü = 'Richtlinien'; Aufgaben = 'GPOs, Kennwort, Laufwerke, Druckerzuweisungen, Sicherheitsvorlagen, GPO-Sicherungen'; Ordner = 'Richtlinien\' }
         [pscustomobject]@{ Menü = 'Drucker'; Aufgaben = 'Drucker verwalten, Bericht, Druckerhygiene'; Ordner = 'Drucker\' }
         [pscustomobject]@{ Menü = 'Netzwerk'; Aufgaben = 'Netzwerkplan, Netzwerk & Domäne erfassen/Doku, Netzwerkgeräte und Fernwartung'; Ordner = 'Dokumentation\, Geraete-Hygiene\Netzwerkgeraete-Pruefung.cmd' }
-        [pscustomobject]@{ Menü = 'Prüfen und Überwachen'; Aufgaben = 'AD-Hygiene, Geräte-Hygiene, Sicherheitsampel, Freigaben, Zertifikate, Datensicherung, Monatsbericht'; Ordner = 'AD-Hygiene\, Geraete-Hygiene\, Ueberwachung\' }
+        [pscustomobject]@{ Menü = 'Prüfen und Überwachen'; Aufgaben = 'AD-Hygiene, Geräte-Hygiene, Sicherheitsampel, Freigaben, Zertifikate, Datensicherung, Loganalyse (Ereignisprotokolle), Monatsbericht'; Ordner = 'AD-Hygiene\, Geraete-Hygiene\, Ueberwachung\ (Loganalyse.cmd)' }
         [pscustomobject]@{ Menü = 'Sicherheit'; Aufgaben = 'LAPS (WS_Admin), gMSA, Skripte signieren, WinRM über HTTPS'; Ordner = 'Geraete-Hygiene\LAPS-Einrichten.cmd, Einrichtung\' }
         [pscustomobject]@{ Menü = 'Einrichtung'; Aufgaben = 'Worker, WinRM, Server-Cache, RSAT, Rechner außerhalb der Domäne, Notfall-Einrichtung'; Ordner = 'Einrichtung\, Tools\' }
         [pscustomobject]@{ Menü = 'Hilfe'; Aufgaben = 'Nach neuer Version suchen (GitHub), nach Genehmigung installieren, letzte Aktualisierung rückgängig machen'; Ordner = 'Tool-Aktualisieren.cmd' }
@@ -4984,7 +5041,7 @@ function New-MenuGlyph([int]$Code, [string]$Color = '#444', [double]$Size = 14) 
 $topIcons = @{ 'Datei' = 0xE8B7; 'Computer' = 0xE7F4; 'Updates und Software' = 0xE895; 'Benutzer' = 0xE77B; 'Richtlinien' = 0xE7C3; 'Drucker' = 0xE749
                'Netzwerk' = 0xE968; 'Prüfen und Überwachen' = 0xE9D9; 'Sicherheit' = 0xE72E; 'Einrichtung' = 0xE90F; 'Hilfe' = 0xE897 }
 $subIcons = @{
-    GrpPower = 0xE7E8; GrpWol = 0xE945; GrpSys = 0xE946; GrpVuln = 0xE7BA; GrpAd = 0xE902; GrpDev = 0xE7F8; GrpSecLight = 0xE72E; GrpWorker = 0xE898; GrpWinRM = 0xE703; GrpCache = 0xEDA2; GrpRsat = 0xE896; MnuMenuMap = 0xE8FD
+    GrpPower = 0xE7E8; GrpWol = 0xE945; GrpSys = 0xE946; GrpVuln = 0xE7BA; GrpAd = 0xE902; GrpDev = 0xE7F8; GrpSecLight = 0xE72E; GrpLog = 0xE9F9; GrpWorker = 0xE898; GrpWinRM = 0xE703; GrpCache = 0xEDA2; GrpRsat = 0xE896; MnuMenuMap = 0xE8FD
     BtnEditConfig = 0xE70F; MnuPickConfig = 0xE8E5; BtnReport = 0xE8A5; BtnFolder = 0xE838; MnuReports = 0xE838; MnuExit = 0xE8BB
     BtnLocal = 0xE7F4; BtnManual = 0xE710; BtnPing = 0xE839; BtnActivity = 0xE9D9; MnuWol = 0xE7E8; MnuMacTable = 0xE80A
     MnuSysInfo = 0xE946; MnuSysCollect = 0xE721; MnuSysReport = 0xE8A5; MnuSysExport = 0xEDE1; MnuDdScan = 0xE968; MnuDdOpen = 0xE8A5; MnuDdExport = 0xEDE1; MnuSecurity = 0xE72E; MnuSecRefresh = 0xE72C; MnuSecExport = 0xEDE1; MnuDocSchedule = 0xE787; MnuOui = 0xE896
@@ -4995,7 +5052,7 @@ $subIcons = @{
     BtnRGpo = 0xE8D7; BtnRRemote = 0xE703; BtnRLocal = 0xE7F4; MnuMgmtIP = 0xE774
     MnuCacheInit = 0xE710; MnuCacheStatus = 0xEDA2; MnuCacheOpen = 0xE838
     MnuKev = 0xE72C; MnuVulnInfo = 0xE946; MnuGmsa = 0xE77B; MnuSign = 0xE8D7; MnuHttps = 0xE72E
-    MnuReadme = 0xE897; MnuAbout = 0xE946; MnuSelfUpdate = 0xE895; MnuSelfUpdateUndo = 0xE7A7; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuApprovals = 0xE8FB; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E; MnuClientCheck = 0xE9D9; MnuClientCheckLast = 0xE81C; MnuWorkerGpo = 0xE7C3
+    MnuReadme = 0xE897; MnuAbout = 0xE946; MnuSelfUpdate = 0xE895; MnuSelfUpdateUndo = 0xE7A7; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuApprovals = 0xE8FB; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuLogAnalysis = 0xE9D9; MnuLogLast = 0xE81C; MnuLogSearch = 0xE721; MnuLogReport = 0xE8A5; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E; MnuClientCheck = 0xE9D9; MnuClientCheckLast = 0xE81C; MnuWorkerGpo = 0xE7C3
 }
 try {
     foreach ($top in @($ui.MainMenu.Items)) {
@@ -5262,6 +5319,7 @@ function Set-LokalMode {
     if ($ui.GrpDev) { $ui.GrpDev.Header = 'Geräteprüfung' }
     if ($ui.MnuCerts) { $ui.MnuCerts.Header = 'Ablaufende Zertifikate (Computer und eigene) …' }
     if ($ui.MnuBackup) { $ui.MnuBackup.Header = 'Datensicherung (Dateiversionsverlauf, Windows-Sicherung, Veeam, Schattenkopien) …' }
+    if ($ui.MnuLogAnalysis) { $ui.MnuLogAnalysis.Header = 'Diesen Computer analysieren …' }
     if ($ui.MnuVulnOverview) { $ui.MnuVulnOverview.Header = 'Offene Updates nach Dringlichkeit (KEV/EPSS) …' }
     if ($ui.MnuSwInstall) { $ui.MnuSwInstall.Header = 'Software installieren …' }
     if ($ui.MnuSwUninstall) { $ui.MnuSwUninstall.Header = 'Software deinstallieren …' }

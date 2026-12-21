@@ -596,6 +596,23 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.7.0: Loganalyse der Arbeitsstationen und Server
+
+- Menü *Prüfen und Überwachen → Loganalyse (Ereignisprotokolle)* bzw. `Ueberwachung\Loganalyse.cmd`: liest die Ereignisprotokolle der angehakten (oder aller) Computer per WinRM und wertet sie nach **festen Regeln L01-L34** aus. Nur lesen, es wird nichts geändert.
+- Regeln (alle mit Schwelle Gelb/Rot, Aufschlüsselung und Empfehlung): Datenträger- und NTFS-Fehler, Hardware (WHEA), unerwartetes Ausschalten, Bluescreens, abgestürzte und nicht startende Dienste, Programmabstürze, fehlgeschlagene Windows-Updates, Gruppenrichtlinien, kein Domänencontroller/Vertrauensstellung, Zeitsynchronisation, Kerberos, DNS-Namensauflösung, **Fehlanmeldungen** (mit Konto und Quell-Adresse), Kontosperrungen, gelöschte Protokolle, neue Dienste, Änderungen an Sicherheitsgruppen, neue Konten, **Defender-Funde** und abgeschalteter Echtzeitschutz, verdächtige PowerShell-Skripte, RDP-Anmeldungen, Speicher knapp, TLS-Fehler, SMB1-Zugriffe; auf Domänencontrollern zusätzlich AD-Replikation, SYSVOL/DFSR, DNS-Server und fehlende SYSVOL/NETLOGON-Freigabe.
+- Dazu je Computer die **häufigsten Fehler ohne eigene Regel** (L99) und ein Hinweis, wenn ein Protokoll zu klein ist und nicht über den Zeitraum zurückreicht (L90).
+- *Ereignisse anzeigen* öffnet die Ereignisse hinter einer Zeile; *Ereignisse suchen* durchsucht beliebige Protokolle nach Text, Ereignis-Id, Quelle und Ebene (`Search-DUEventLog`).
+- Das Ergebnis wird unter `Cache\LogAnalysis\letzte-analyse.json` gespeichert (*Letztes Ergebnis anzeigen*, Bericht HTML/CSV). WinDomain Toolkit Plus nutzt dieselben Funktionen für die Aufträge *Loganalyse* und *Ereignisse suchen*.
+- Einstellungen im Abschnitt `LogAnalysis` (optional): Zeitraum, Höchstzahl je Regel, Regeln abschalten (`Disabled`), eigene Schwellen (`Thresholds = @{ L15 = @(50, 500) }`).
+
+```powershell
+Get-DULogRule | Format-Table Id, Bereich, Pruefung, Gelb, Rot                       # Regelkatalog
+Get-DULogAnalysis -ComputerName DC01, PC02 -Days 7 | Where-Object Ampel -ne 'Info'   # auswerten
+Search-DUEventLog -ComputerName DC01 -LogName Security -Id 4740 -Hours 48            # gezielt suchen
+Search-DUEventLog -ComputerName SRV01 -Rule L06 -Hours 168                           # Ereignisse hinter einer Regel
+Export-DULogAnalysisReport -Cached                                                   # Bericht der letzten Analyse
+```
+
 ## Neu in v5.6.0: Selbstaktualisierung aus GitHub (Abfrage, Genehmigung, Installation)
 
 - Die Oberfläche sieht **beim Start höchstens einmal täglich** unter [Releases](https://github.com/HMS260165/windomain-toolkit/releases) nach, ob es eine neuere Version gibt. Wenn ja, zeigt sie Version, Datum und die **Release-Notes aller neueren Versionen** an. Installiert wird **nur nach Genehmigung** (*Genehmigen und installieren*); *Später* fragt beim nächsten Mal wieder, *Diese Version überspringen* fragt erst bei der nächsten Version wieder.

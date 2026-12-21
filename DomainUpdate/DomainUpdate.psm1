@@ -4073,6 +4073,7 @@ function Install-DURsatTools {
 . (Join-Path $PSScriptRoot 'Private\Approvals.ps1')
 . (Join-Path $PSScriptRoot 'Private\LocalEdition.ps1')
 . (Join-Path $PSScriptRoot 'Private\SelfUpdate.ps1')
+. (Join-Path $PSScriptRoot 'Private\LogAnalysis.ps1')
 
 Export-ModuleMember -Function New-DURdpFile, Stop-DUWorkerRun, Import-DUConfig, Get-DUTargetComputer, Test-DUReachability, Invoke-DomainUpdate, Export-DUReport,
     Install-DUWorker, Uninstall-DUWorker, Get-DUWorkerStatus, Publish-DUWorkerPackage, Import-DUResult,
@@ -4095,4 +4096,5 @@ Export-ModuleMember -Function New-DURdpFile, Stop-DUWorkerRun, Import-DUConfig, 
     Get-DUDeviceHealth, Get-DUDeviceHealthData, Get-DUDeviceHealthFindings, Get-DUDeviceHealthFixPlan, Invoke-DUDeviceHealthFix, Restore-DUDeviceHealthFix, Export-DUDeviceHealthReport, Test-DULapsSchema, Get-DULapsStatus, Get-DULapsPolicyValues, Initialize-DULaps, Get-DULapsPassword, Reset-DULapsPassword, New-DULocalAdmin, Invoke-DUGpoBaselineInteractive, Test-DUGpoValueInput,
     Test-DUClientReadiness, Get-DUClientReadinessFindings, Repair-DUClient, Enable-DUWorkerGpo, New-DUWorkerShare, Get-DUWinRMErrorHint,
     Get-DUApproval, Set-DUApproval, Remove-DUApproval, Get-DUApprovalRequest, Get-DUWindowsVersionStatus, Get-DUFeatureVersionSuggestion,
-    Get-DUEdition, Test-DULocalBaseline, Set-DULocalBaseline, Restore-DULocalBaseline, Get-DULocalPasswordPolicy, Test-DULocalPasswordPolicy, Set-DULocalPasswordPolicy, Restore-DULocalPasswordPolicy, Get-DULocalAccount, New-DULocalAccount, Set-DULocalAccountEnabled, Set-DULocalAdminMembership, Reset-DULocalAccountPassword, Remove-DULocalAccount, Get-DULocalPrinter, Remove-DULocalPrinter, Clear-DULocalPrintQueue, Remove-DULocalUnusedPrinterDriver, Get-DUWindowsUpdateHealth, Repair-DUWindowsUpdate, Register-DULocalUpdateSchedule, Get-DULocalUpdateSchedule, Unregister-DULocalUpdateSchedule, Start-DULocalUpdateSchedule, Get-DUSelfUpdate, Install-DUSelfUpdate, Restore-DUSelfUpdate, Get-DUSelfUpdateBackup, Set-DUSelfUpdateSkip, Test-DUSelfUpdateDue, Get-DUSelfUpdateNotice
+    Get-DUEdition, Test-DULocalBaseline, Set-DULocalBaseline, Restore-DULocalBaseline, Get-DULocalPasswordPolicy, Test-DULocalPasswordPolicy, Set-DULocalPasswordPolicy, Restore-DULocalPasswordPolicy, Get-DULocalAccount, New-DULocalAccount, Set-DULocalAccountEnabled, Set-DULocalAdminMembership, Reset-DULocalAccountPassword, Remove-DULocalAccount, Get-DULocalPrinter, Remove-DULocalPrinter, Clear-DULocalPrintQueue, Remove-DULocalUnusedPrinterDriver, Get-DUWindowsUpdateHealth, Repair-DUWindowsUpdate, Register-DULocalUpdateSchedule, Get-DULocalUpdateSchedule, Unregister-DULocalUpdateSchedule, Start-DULocalUpdateSchedule, Get-DUSelfUpdate, Install-DUSelfUpdate, Restore-DUSelfUpdate, Get-DUSelfUpdateBackup, Set-DUSelfUpdateSkip, Test-DUSelfUpdateDue, Get-DUSelfUpdateNotice,
+    Get-DULogAnalysis, Get-DULogAnalysisFindings, Get-DULogAnalysisSettings, Get-DULogRule, Search-DUEventLog, Export-DULogAnalysisReport
