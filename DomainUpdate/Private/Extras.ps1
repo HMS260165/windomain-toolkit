@@ -92,6 +92,7 @@ function Get-DUSecurityRating {
 function Get-DUSecurityStatus {
     <#
     .SYNOPSIS  Sicherheitsampel, Lizenzen/Garantie und Ereignisse je Rechner (aus den Systemdetails; -Refresh fragt live ab).
+               -Refresh prüft dabei auch auf Angriffe aus dem Internet und falsche Anmeldedaten des DHCP-Servers (LogAnalysis.Intrusion, LogAnalysis.DhcpDns).
     .EXAMPLE   Get-DUSecurityStatus -All | Format-Table Computer, Ampel, Gruende
     #>
     [CmdletBinding()]
@@ -102,10 +103,15 @@ function Get-DUSecurityStatus {
     if (-not $ComputerName) { throw 'Keine Systemdetails gespeichert - erst Systemdetails erfassen.' }
     $data = @(if ($Refresh) { Get-DUSystemInfo -ComputerName $ComputerName -Config $cfg -NoSoftware -Credential $Credential } else { Get-DUSystemInfo -ComputerName $ComputerName -Config $cfg -Cached })
     $comp = @{}; try { foreach ($c in @(Get-DUCompliance -Config $cfg)) { $comp[(([string]$c.Computer) -split '\.')[0].ToUpper()] = $c } } catch { }
+    $set = Get-DULogAnalysisSettings $cfg
+    if ($Refresh) { $have = @($data | Where-Object { $_ -and $_.ComputerName } | ForEach-Object { ([string]$_.ComputerName -split '\.')[0] }); $null = Get-DUExposureFindings -ComputerName @($ComputerName | Where-Object { ($_ -split '\.')[0] -in $have }) -Days $set.Days -Config $cfg -Settings $set -Credential $Credential }
+    $exp = Get-DUExposureState $cfg
+    if (-not $set.Intrusion -or (Test-DUPlusHost)) { foreach ($k in @($exp.Keys | Where-Object { $_ -like 'A|*' })) { $exp.Remove($k) } }
+    if (-not $set.DhcpDns -or (Test-DUPlusHost)) { foreach ($k in @($exp.Keys | Where-Object { $_ -like 'D|*' })) { $exp.Remove($k) } }
     foreach ($o in $data) {
         if (-not $o -or -not $o.ComputerName) { continue }
         $c = $comp[([string]$o.ComputerName).ToUpper()]
-        $r = Get-DUSecurityRating $o $c
+        $r = Join-DUExposureLight $o.ComputerName (Get-DUSecurityRating $o $c) $exp
         $s = $o.Security; $e = $o.Events; $tx = Get-DUSecurityText $o
         [pscustomobject]@{
             Computer = $o.ComputerName; Ampel = $r.Light; Gruende = $r.Reasons
