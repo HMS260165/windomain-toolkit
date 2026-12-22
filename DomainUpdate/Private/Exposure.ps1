@@ -2,9 +2,10 @@
 # Beide Prüfungen laufen bei jeder Loganalyse und beim Neuerfassen der Sicherheitsampel mit. Die Prüfblöcke stehen in ExposureBlocks.ps1.
 # Schreibt nur der DHCP-Server-Teil, und nur über Set-DUDhcpDnsAccount.
 
-function Test-DUPlusCovers([version]$From) {
-    # Im Gateway von WinDomain Toolkit Plus prüft Plus selbst (Angriffe ab 0.41, DHCP ab 0.43) und führt eigene Gründe für die Ampel
-    $m = @(Get-Module DomainUpdatePlus)[0]; [bool]($m -and $m.Version -ge $From)
+function Test-DUPlusHost([version]$Before) {
+    # Läuft das Modul im Gateway von WinDomain Toolkit Plus (mit -Before nur ältere Fassungen)? Dort prüft Plus selbst (Angriffe ab 0.41, DHCP ab 0.43),
+    # führt eigene Gründe für die Ampel und hält Kontonamen von der KI fern. Darum liefert das Toolkit dort keine eigenen Zeilen.
+    $m = @(Get-Module DomainUpdatePlus)[0]; [bool]($m -and (-not $Before -or $m.Version -lt $Before))
 }
 
 function Get-DUExposureState([hashtable]$Config) {
@@ -118,9 +119,9 @@ function Set-DUDhcpDnsAccount {
 function Get-DUExposureFindings {
     # Beide Prüfungen für Loganalyse und Sicherheitsampel. Scheitert eine, bleibt das übrige Ergebnis gültig.
     param([string[]]$ComputerName, [int]$Days, [hashtable]$Config, [hashtable]$Settings, [pscredential]$Credential)
-    if (-not $ComputerName) { return }
+    if (-not $ComputerName -or (Test-DUPlusHost)) { return }
     $p = @{ ComputerName = $ComputerName; Days = $Days; Config = $Config }; if ($Credential) { $p.Credential = $Credential }
-    if ($Settings.Intrusion -and -not (Test-DUPlusCovers '0.41.0')) { try { Get-DUIntrusionCheck @p -Findings } catch { Write-DULog "Angriffsprüfung: $($_.Exception.Message)" 'WARN' } }
+    if ($Settings.Intrusion) { try { Get-DUIntrusionCheck @p -Findings } catch { Write-DULog "Angriffsprüfung: $($_.Exception.Message)" 'WARN' } }
     # Auf nicht erreichbare Computer weist schon die Angriffsprüfung hin
-    if ($Settings.DhcpDns -and -not (Test-DULokal) -and -not (Test-DUPlusCovers '0.43.0')) { try { Get-DUDhcpDnsCheck @p | Where-Object { $_.Id -ne 'D99' } } catch { Write-DULog "DHCP-Prüfung: $($_.Exception.Message)" 'WARN' } }
+    if ($Settings.DhcpDns -and -not (Test-DULokal)) { try { Get-DUDhcpDnsCheck @p | Where-Object { $_.Id -ne 'D99' } } catch { Write-DULog "DHCP-Prüfung: $($_.Exception.Message)" 'WARN' } }
 }

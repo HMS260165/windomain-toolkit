@@ -106,8 +106,8 @@ function Get-DUSecurityStatus {
     $set = Get-DULogAnalysisSettings $cfg
     if ($Refresh) { $have = @($data | Where-Object { $_ -and $_.ComputerName } | ForEach-Object { ([string]$_.ComputerName -split '\.')[0] }); $null = Get-DUExposureFindings -ComputerName @($ComputerName | Where-Object { ($_ -split '\.')[0] -in $have }) -Days $set.Days -Config $cfg -Settings $set -Credential $Credential }
     $exp = Get-DUExposureState $cfg
-    if (-not $set.Intrusion -or (Test-DUPlusCovers '0.41.0')) { foreach ($k in @($exp.Keys | Where-Object { $_ -like 'A|*' })) { $exp.Remove($k) } }
-    if (-not $set.DhcpDns -or (Test-DUPlusCovers '0.43.0')) { foreach ($k in @($exp.Keys | Where-Object { $_ -like 'D|*' })) { $exp.Remove($k) } }
+    if (-not $set.Intrusion -or (Test-DUPlusHost)) { foreach ($k in @($exp.Keys | Where-Object { $_ -like 'A|*' })) { $exp.Remove($k) } }
+    if (-not $set.DhcpDns -or (Test-DUPlusHost)) { foreach ($k in @($exp.Keys | Where-Object { $_ -like 'D|*' })) { $exp.Remove($k) } }
     foreach ($o in $data) {
         if (-not $o -or -not $o.ComputerName) { continue }
         $c = $comp[([string]$o.ComputerName).ToUpper()]

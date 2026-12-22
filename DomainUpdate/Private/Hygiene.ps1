@@ -329,7 +329,8 @@ function Get-DUAdHealthFindings {
                           elseif ($gm) { 'Gmsa' } elseif (-not $sid -or ($inDom -and -not $u)) { 'Unbekannt' }
                           elseif (($u -and $u.Spn) -or $sam -match $svcRx) { 'Dienst' } else { 'Person' }
                     [pscustomobject]@{ Klasse = $kl; Text = "$($h.Name): $($p[0]) '$($p[1])' ($(if ($kl -eq 'Unbekannt') { "$($p[2]), nicht auflösbar" } elseif ($inDom) { $sam } else { $p[2] }))" } } })
-        $sum = { param($x) $x = @($x); $t = "$($x.Count) gefunden: "; $i = 0   # Fundstellen stehen auch im Wert, Plus überträgt höchstens 500 Zeichen und keine Objekte
+        # Plus vor 0.43 gibt den Wert auf Nachfrage auch an die KI weiter, dort darum nur die Zahl
+        $sum = { param($x) $x = @($x); if (Test-DUPlusHost -Before '0.43.0') { return "$($x.Count) gefunden" }; $t = "$($x.Count) gefunden: "; $i = 0   # Fundstellen stehen auch im Wert, Plus überträgt höchstens 500 Zeichen und keine Objekte
             foreach ($y in $x) { if ($i -and ($t.Length + $y.Text.Length) -gt 420) { break }; $t += $(if ($i) { '; ' } else { '' }) + $y.Text; $i++ }
             if ($i -lt $x.Count) { "$t; und $($x.Count - $i) weitere" } else { $t } }
         $va = @($rows | Where-Object Klasse -eq 'Admin') + @($rows | Where-Object Klasse -eq 'AdminGmsa')
