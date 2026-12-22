@@ -68,6 +68,10 @@ $script:DUAdDocs = @{
     'R5' = 'https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/plan/identifying-your-functional-level-upgrade'
     'R8' = 'https://learn.microsoft.com/en-us/troubleshoot/windows-server/active-directory/redirect-users-computers-containers'
     'D1' = 'https://learn.microsoft.com/en-us/windows-server/networking/dns/configure-aging-scavenging'
+    'V0' = 'https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-service-accounts'
+    'V1' = 'https://learn.microsoft.com/en-us/entra/architecture/service-accounts-group-managed'
+    'V2' = 'https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-service-accounts'
+    'V3' = 'https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/group-managed-service-accounts/group-managed-service-accounts/manage-group-managed-service-accounts'
 }
 
 function Get-DUAdHealthSettings([hashtable]$Config) {
@@ -103,7 +107,7 @@ $script:AdHealthHostBlock = {
     $rv = { param($p, $n) try { (Get-ItemProperty -Path $p -Name $n -ErrorAction Stop).$n } catch { $null } }
     $o = [ordered]@{ Name = $env:COMPUTERNAME; IsDC = $IsDC; TimeType = ''; NtpServer = ''; TimeSource = ''; OffsetSec = $null; Smb1 = $null; SmbSign = $null
         VssCount = $null; VssNewest = $null; WbLast = $null; BackupSoftware = @(); FreeSysPct = $null; Spooler = ''; SharedPrinters = 0
-        LdapIntegrity = $null; ChannelBinding = $null; LmLevel = $null; NtFrs = ''; SysvolState = $null; Scavenging = $null; ScavDays = $null; Zones = @(); DcDiag = @() }
+        LdapIntegrity = $null; ChannelBinding = $null; LmLevel = $null; NtFrs = ''; SysvolState = $null; Scavenging = $null; ScavDays = $null; Zones = @(); DcDiag = @(); Logons = @(); LogonGaps = @() }
     $tp = 'HKLM:\SYSTEM\CurrentControlSet\Services\W32Time\Parameters'
     $o.TimeType = [string](& $rv $tp 'Type'); $o.NtpServer = [string](& $rv $tp 'NtpServer')
     try { $o.TimeSource = ([string](@(& w32tm /query /source 2>$null)[0])).Trim() } catch { }
@@ -117,6 +121,28 @@ $script:AdHealthHostBlock = {
     try { $dk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='$($env:SystemDrive)'" -ErrorAction Stop; if ($dk.Size) { $o.FreeSysPct = [math]::Round(100 * $dk.FreeSpace / $dk.Size, 1) } } catch { }
     try { $sp = Get-Service Spooler -ErrorAction Stop; $o.Spooler = [string]$sp.Status } catch { }
     try { $o.SharedPrinters = @(Get-Printer -ErrorAction Stop | Where-Object Shared).Count } catch { }
+    # Dienste, Aufgaben und IIS mit eigenem Benutzerkonto (nur Kontonamen, niemals Kennwörter). Zeile: Art, Name, Konto, SID, mit Tabulator getrennt
+    $lg = New-Object System.Collections.Generic.List[string]; $gap = New-Object System.Collections.Generic.List[string]
+    $addLogon = { param([string]$Kind, [string]$Name, [string]$Account)
+        $a = $Account.Trim(); if (-not $a -or $a -match '^(LocalSystem|\.\\LocalSystem)$') { return }
+        $sid = ''
+        if ($a -match '^S-1-[\d-]+$') { $sid = $a; try { $a = (New-Object Security.Principal.SecurityIdentifier($a)).Translate([Security.Principal.NTAccount]).Value } catch { } }
+        else { $q = if ($a.StartsWith('.\')) { if ($IsDC) { $a.Substring(2) } else { "$env:COMPUTERNAME\$($a.Substring(2))" } } else { $a }
+            try { $sid = (New-Object Security.Principal.NTAccount($q)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { } }
+        if ($sid -and $sid -notmatch '^S-1-5-21-') { return }   # SYSTEM, Lokaler Dienst, Netzwerkdienst, virtuelle Konten (NT SERVICE, IIS APPPOOL)
+        $lg.Add((@($Kind, $Name, $a, $sid) | ForEach-Object { $_ -replace '[\x00-\x1F]', ' ' }) -join "`t") }
+    try { foreach ($x in @(Get-CimInstance Win32_Service -ErrorAction Stop)) { if ($x.StartMode -ne 'Disabled' -and $x.StartName) { & $addLogon 'Dienst' ([string]$x.DisplayName) ([string]$x.StartName) } } } catch { $gap.Add('Dienste') }
+    try { foreach ($x in @(Get-ScheduledTask -ErrorAction Stop)) {
+            # nur Aufgaben, die ohne angemeldeten Benutzer laufen; das Konto steht im XML vollständig (Domäne oder SID), in Principal.UserId oft nur der Name
+            if ([string]$x.State -eq 'Disabled' -or [string]$x.Principal.LogonType -notin 'Password', 'S4U', 'InteractiveOrPassword') { continue }
+            $u = [string]$x.Principal.UserId
+            try { $xu = [string](([xml](Export-ScheduledTask -TaskName $x.TaskName -TaskPath $x.TaskPath -ErrorAction Stop)).Task.Principals.Principal.UserId); if ($xu) { $u = $xu } } catch { }
+            & $addLogon 'Aufgabe' ([string]$x.TaskName) $u } } catch { $gap.Add('Aufgaben') }
+    $ahc = "$env:SystemRoot\System32\inetsrv\config\applicationHost.config"
+    if (Test-Path -LiteralPath $ahc) { try { $ix = New-Object Xml.XmlDocument; $ix.Load($ahc)
+            foreach ($n in @($ix.SelectNodes("/configuration/system.applicationHost/applicationPools/add[processModel/@identityType='SpecificUser']"))) { & $addLogon 'IIS-Anwendungspool' $n.GetAttribute('name') $n.SelectSingleNode('processModel').GetAttribute('userName') }
+            foreach ($n in @($ix.SelectNodes("/configuration/system.applicationHost/sites/site/application/virtualDirectory[@userName!='']"))) { & $addLogon 'IIS-Verzeichnis' "$($n.ParentNode.ParentNode.GetAttribute('name'))$($n.GetAttribute('path'))" $n.GetAttribute('userName') } } catch { $gap.Add('IIS') } }
+    $o.Logons = $lg.ToArray(); $o.LogonGaps = $gap.ToArray()
     if ($IsDC) {
         $o.LdapIntegrity = & $rv 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' 'LDAPServerIntegrity'
         $o.ChannelBinding = & $rv 'HKLM:\SYSTEM\CurrentControlSet\Services\NTDS\Parameters' 'LdapEnforceChannelBinding'
@@ -286,6 +312,35 @@ function Get-DUAdHealthFindings {
         & $F 'P10' 'Privilegierte Konten' 'Prä-Windows 2000 kompatibler Zugriff' $(if ($pw | Where-Object { $_ -ne 'S-1-5-11' }) { 'Rot' } elseif ($pw) { 'Gelb' } else { 'Grün' }) $(if ($pw) { (@($pw | ForEach-Object { $nm[$_] })) -join ', ' } else { 'keine allgemeinen Gruppen' }) 'Die Gruppe sollte keine „Authentifizierten Benutzer“, „Jeder“ oder „Anonym“ enthalten (erlaubt sonst das Auslesen vieler AD-Attribute). Vorher prüfen, ob alte Anwendungen das brauchen.' '' @($pw | ForEach-Object { $nm[$_] }) }
     $lc = @($comps | Where-Object { -not $_.IsDc -and (& $isOn $_) }); $lw = @($lc | Where-Object { -not $_.Laps })
     & $F 'P11' 'Privilegierte Konten' 'LAPS (lokale Administratorkennwörter)' $(if (-not $dom.LapsSchema -and -not $dom.LegacyLaps) { 'Gelb' } elseif ($lw) { 'Gelb' } else { 'Grün' }) $(if (-not $dom.LapsSchema -and -not $dom.LegacyLaps) { 'nicht eingerichtet (Schema fehlt)' } else { "$($lc.Count - $lw.Count) von $($lc.Count) Computern verwaltet" }) 'Windows LAPS (in Windows 11 und Server 2025 enthalten) vergibt jedem Rechner ein eigenes, regelmäßig wechselndes lokales Admin-Kennwort im AD. Einrichtung: einmal Update-LapsADSchema, Rechte mit Set-LapsADComputerSelfPermission, dann GPO „LAPS“ (Computer > Administrative Vorlagen > System > LAPS).' '' @($lw | ForEach-Object Name)
+
+    # --- Dienstkonten: unter welchen Benutzerkonten laufen Dienste, Aufgaben und IIS auf DCs und Servern
+    $lh = @($ok | Where-Object { $_.PSObject.Properties['Logons'] })
+    if ($lh) {
+        $bySid = @{}; foreach ($u in @($Data.Users)) { if ($u.Sid) { $bySid[[string]$u.Sid] = $u } }
+        $admSam = @(foreach ($k in 'DomainAdmins', 'EnterpriseAdmins', 'SchemaAdmins', 'Administrators', 'AccountOperators', 'ServerOperators', 'PrintOperators', 'BackupOperators') { @(& $mem $k) | ForEach-Object Sam }) | Sort-Object -Unique
+        $svcRx = '(?i)dienst|service|(^|[-_. ])(svc|srv|sql|iis|app|backup|veeam|scan|task|batch|dhcp|dns|ldap)|(svc|sql|backup|scan)([-_. ]|\d|$)'
+        $rows = @(foreach ($h in $lh) { foreach ($l in @($h.Logons)) { if (-not $l) { continue }
+                    $p = ([string]$l).Split("`t"); if ($p.Count -lt 4) { continue }
+                    $sid = $p[3]; $inDom = [bool]($sid -and $dom.Sid -and $sid.StartsWith("$($dom.Sid)-"))
+                    $u = $bySid[$sid]; $sam = if ($u) { [string]$u.Sam } else { ($p[2] -split '\\')[-1] }
+                    if ($sam -in $excl) { continue }
+                    $gm = $inDom -and $sam.EndsWith('$')
+                    $kl = if ($sid -match '-500$' -or ($inDom -and $sam -in $admSam)) { if ($gm) { 'AdminGmsa' } else { 'Admin' } }
+                          elseif ($gm) { 'Gmsa' } elseif (-not $sid -or ($inDom -and -not $u)) { 'Unbekannt' }
+                          elseif (($u -and $u.Spn) -or $sam -match $svcRx) { 'Dienst' } else { 'Person' }
+                    [pscustomobject]@{ Klasse = $kl; Text = "$($h.Name): $($p[0]) '$($p[1])' ($(if ($kl -eq 'Unbekannt') { "$($p[2]), nicht auflösbar" } elseif ($inDom) { $sam } else { $p[2] }))" } } })
+        $sum = { param($x) $x = @($x); $t = "$($x.Count) gefunden: "; $i = 0   # Fundstellen stehen auch im Wert, Plus überträgt höchstens 500 Zeichen und keine Objekte
+            foreach ($y in $x) { if ($i -and ($t.Length + $y.Text.Length) -gt 420) { break }; $t += $(if ($i) { '; ' } else { '' }) + $y.Text; $i++ }
+            if ($i -lt $x.Count) { "$t; und $($x.Count - $i) weitere" } else { $t } }
+        $va = @($rows | Where-Object Klasse -eq 'Admin') + @($rows | Where-Object Klasse -eq 'AdminGmsa')
+        & $F 'V1' 'Dienstkonten' 'Dienste und Aufgaben mit Administratorkonto' $(if ($va | Where-Object Klasse -eq 'Admin') { 'Rot' } elseif ($va) { 'Gelb' } else { 'Grün' }) $(if ($va) { & $sum $va } else { "keine auf $($lh.Count) Systemen" }) 'Wer den Server übernimmt, kann das gespeicherte Kennwort auslesen und hat dann die Rechte dieses Kontos, oft in der ganzen Domäne. Nach einer Kennwortänderung fällt der Dienst aus und sperrt das Konto. Abhilfe: eigenes Konto je Aufgabe, möglichst gMSA, nur mit den nötigen Rechten. Ein gMSA mit Administratorrechten hat kein auslesbares Dauerkennwort, seine Rechte trotzdem prüfen. Einzeln umstellen und testen.' '' @($va | ForEach-Object Text)
+        $vp = @($rows | Where-Object { $_.Klasse -in 'Person', 'Unbekannt' })
+        & $F 'V2' 'Dienstkonten' 'Dienste und Aufgaben mit Personenkonto' $(if ($vp) { 'Gelb' } else { 'Grün' }) $(if ($vp) { & $sum $vp } else { "keine auf $($lh.Count) Systemen" }) 'Am Namen ist kein Dienstkonto erkennbar, bitte prüfen. Läuft etwas unter dem Konto eines Mitarbeiters, fällt es aus, wenn sich das Kennwort ändert oder das Konto deaktiviert wird. Abhilfe: eigenes Dienstkonto, möglichst gMSA. Nicht auflösbar bedeutet: Konto gelöscht oder aus einer nicht erreichbaren Domäne.' '' @($vp | ForEach-Object Text)
+        $vs = @($rows | Where-Object Klasse -eq 'Dienst')
+        & $F 'V3' 'Dienstkonten' 'Dienstkonten mit festem Kennwort' $(if ($vs) { 'Info' } else { 'Grün' }) $(if ($vs) { & $sum $vs } else { "keine auf $($lh.Count) Systemen" }) 'In Ordnung, solange das Konto keine unnötigen Rechte und ein langes, zufälliges Kennwort hat. Unterstützt der Hersteller ein gMSA, übernimmt das AD die Kennwortwechsel. SQL-Server-Konten nur mit dem SQL Server-Konfigurations-Manager ändern.' '' @($vs | ForEach-Object Text)
+        $vg = @($lh | Where-Object { @($_.LogonGaps | Where-Object { $_ }).Count })
+        if ($vg) { & $F 'V0' 'Dienstkonten' 'Dienstkonten: Prüfung unvollständig' 'Gelb' ((@($vg | ForEach-Object { "$($_.Name): $(@($_.LogonGaps) -join ', ')" })) -join '; ') 'Diese Bereiche ließen sich nicht lesen. Ein grünes Ergebnis bei den Dienstkonten gilt für diese Systeme nicht.' '' @($vg | ForEach-Object Name) }
+    }
 
     # --- Protokolle
     $s1 = @($ok | Where-Object { $_.Smb1 -eq $true })
@@ -477,7 +532,7 @@ function Export-DUAdHealthReport {
         $col = @{ Rot = '#EF9A9A'; Gelb = '#FFE082'; 'Grün' = '#A5D6A7'; Info = '#E3F2FD' }
         $cnt = { param($a) @($find | Where-Object Ampel -eq $a).Count }
         $tot = if (& $cnt 'Rot') { 'Rot' } elseif (& $cnt 'Gelb') { 'Gelb' } else { 'Grün' }
-        $areas = @('Zeit', 'Sicherung', 'Konten', 'Privilegierte Konten', 'Protokolle', 'Domänencontroller', 'DNS'); $areas += @($find | ForEach-Object Bereich | Where-Object { $_ -notin $areas } | Select-Object -Unique)
+        $areas = @('Zeit', 'Sicherung', 'Konten', 'Privilegierte Konten', 'Dienstkonten', 'Protokolle', 'Domänencontroller', 'DNS'); $areas += @($find | ForEach-Object Bereich | Where-Object { $_ -notin $areas } | Select-Object -Unique)
         $sec = foreach ($b in @($areas | Where-Object { $_ -in @($find.Bereich) })) {
             "<h2>$(& $enc $b)</h2><table><tr><th>Ampel</th><th>Prüfung</th><th>Ergebnis</th><th>Empfehlung</th><th>Korrektur / Anleitung</th></tr>" + ((@($find | Where-Object Bereich -eq $b | ForEach-Object {
                 $o = @($_.Objekte); $det = if ($o) { "<details><summary>$($o.Count) $(if ($_.Ampel -in 'Rot', 'Gelb') { 'betroffen' } else { 'Einträge' })</summary>$((@($o | Select-Object -First 200 | ForEach-Object { & $enc $_ })) -join '<br>')</details>" } else { '' }
