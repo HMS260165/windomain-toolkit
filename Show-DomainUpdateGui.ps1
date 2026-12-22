@@ -2235,6 +2235,7 @@ function Update-DetailView($o) {
     $d = $script:detail
     if (-not $o) { return }
     $d.Data = $o
+    $tx = & (Get-Module DomainUpdate) { param($a) Get-DUSecurityText $a } $o
     $d.DTitle.Text = "$($o.ComputerName)  -  $($o.Manufacturer) $($o.Model)"
     $d.DSub.Text = "$($o.OS) $($o.OSVersion) (Build $($o.OSBuild))   |   Stand: $(Format-DUDate $o.Collected) ($($o.Source))"
     $cpu = @($o.Cpu | ForEach-Object { "$($_.Name) - $($_.Cores) Kerne / $($_.Threads) Threads" }) -join '; '
@@ -2262,7 +2263,7 @@ function Update-DetailView($o) {
         'Drucker'                = @($o.Printers) -join '; '
         'Akku'                   = @($o.Battery) -join '; '
         'Defender'               = $o.Defender
-        'Virenschutz'            = @($o.Antivirus) -join ', '
+        'Virenschutz'            = $tx.Virenschutz
         'Domäne / Zeitzone'      = "$($o.Domain) / $($o.TimeZone)"
         'MAC-Adressen'           = @($o.Nics | ForEach-Object { "$($_.Mac) ($($_.IP))" }) -join ', '
         'Software'               = "$(@($o.Software).Count) Programme (Reiter Software)"
@@ -2290,14 +2291,14 @@ function Update-DetailView($o) {
     $sk = [ordered]@{}
     if ($sx) {
         $sk['BitLocker (Systemlaufwerk)'] = $sx.BitLocker
-        $sk['Echtzeitschutz (Defender)'] = "$(Format-DUBool $sx.DefenderRealtime)$(if ($null -ne $sx.SignatureAgeDays) { ", Signaturen $($sx.SignatureAgeDays) Tage alt" }) (Dienst: $($sx.DefenderService))"
-        $sk['Virenschutz-Produkte'] = $sx.AvProducts
+        $sk['Echtzeitschutz (Defender)'] = $tx.Echtzeitschutz
+        $sk['Virenschutz-Produkte'] = $tx.Virenschutz
         $sk['Firewall'] = $sx.Firewall
         $sk['Secure Boot / TPM'] = "$(Format-DUBool $sx.SecureBoot) / $($sx.Tpm)"
         $sk['Lokale Administratoren'] = "$($sx.LocalAdmins) ($($sx.LocalAdminCount))"
-        $sk['Kennwort läuft nie ab'] = $sx.PwdNeverExpires
-        $sk['Gastkonto aktiv'] = Format-DUBool $sx.GuestEnabled
-        $sk['SMBv1'] = $(if ($sx.Smb1 -eq '1') { 'aktiv' } elseif ($sx.Smb1 -eq '0') { 'aus' } else { $sx.Smb1 })
+        $sk['Kennwort läuft nie ab'] = $tx.KennwortNieAb
+        $sk['Gastkonto aktiv'] = $tx.Gastkonto
+        $sk['SMBv1'] = $tx.Smb1
         $sk['Remotedesktop'] = Format-DUBool $sx.RdpEnabled
         $sk['UAC'] = Format-DUBool $sx.UacEnabled
         $sk['LAPS'] = Format-DUBool $sx.LapsInstalled
@@ -2305,7 +2306,7 @@ function Update-DetailView($o) {
     else { $sk['Sicherheit'] = 'keine Daten - bitte "Aktualisieren" (ab v3.6 erfasst)' }
     $sk['Windows-Aktivierung'] = $o.WindowsActivation
     $sk['OEM-Key im BIOS'] = Format-DUBool $o.OemKeyInBios
-    $sk['Office'] = @($o.Office) -join '; '
+    $sk['Office'] = $tx.Office
     $sk['Lizenzen'] = @($o.Licenses | ForEach-Object { "$($_.Product) [$($_.Channel)] $($_.Status)$(if ($_.KeyEnd) { " ...$($_.KeyEnd)" })" }) -join '; '
     $sk['Seriennummer / Garantie'] = "$($o.SerialNumber)  $(if ($d.WarrantyUrl) { $d.WarrantyUrl } else { '(kein Garantie-Link für diesen Hersteller)' })"
     $sk['BIOS vom / OS installiert'] = "$($o.BiosDate) / $($o.OSInstallDate)"
@@ -3118,7 +3119,7 @@ $ddCtx.Items.Add((New-RemoteMenu { $it = $ui.GridDd.SelectedItem; if ($it -and (
 $ui.CtxClients.Items.Insert(1, (New-RemoteMenu { $c = $ui.GridClients.SelectedItem; if ($c) { $c.Target } } 'Fernzugriff (markierte Zeile)'))
 
 # --- Sicherheitsampel, Lizenzen, Ereignisse, zeitgesteuerte Doku ---
-$secCols = @('Computer', 'Ampel', 'Gruende', 'BitLocker', 'Echtzeitschutz', 'SignaturAlterTage', 'Firewall', 'SecureBoot', 'TPM', 'LokaleAdmins', 'KennwortLaeuftNieAb', 'OffeneUpdates', 'LetzterHotfix',
+$secCols = @('Computer', 'Ampel', 'Gruende', 'BitLocker', 'Virenschutz', 'Echtzeitschutz', 'SignaturAlterTage', 'Firewall', 'SecureBoot', 'TPM', 'LokaleAdmins', 'KennwortLaeuftNieAb', 'OffeneUpdates', 'LetzterHotfix',
              'WindowsAktivierung', 'Office', 'Hersteller', 'Modell', 'Seriennummer', 'Garantie', 'Systemfehler', 'Bluescreens', 'UnerwartetAus', 'FehlAnmeldungen', 'Stand')
 function Show-SecurityTable([object[]]$Rows) {
     $rows = @($Rows | Where-Object { $_ -and $_.Computer } | Sort-Object @{ e = { @{ Rot = 0; Gelb = 1 }[[string]$_.Ampel] } }, Computer)

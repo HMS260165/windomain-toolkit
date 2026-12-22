@@ -596,6 +596,14 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.8.2: Virenschutz auf Servern erkannt
+
+- **Virenschutz-Produkte** war auf Windows Server immer leer, auch wenn Microsoft Defender lief: Das Toolkit fragte nur das Windows-Sicherheitscenter, das es auf Servern nicht gibt. Jetzt werden Defender über seinen Status bzw. Dienst und andere Produkte (ESET, Sophos, Bitdefender, Kaspersky, Trend Micro, Symantec, Trellix/McAfee, SentinelOne, CrowdStrike, G DATA, Avast, AVG, Avira, WithSecure, Webroot, Panda/WatchGuard, Cylance, Cortex XDR) über ihre Dienste erkannt. Bei unbekannten Produkten steht der Hersteller des Filtertreibers.
+- **Sicherheitsampel:** Ausgeschalteter Echtzeitschutz wird jetzt auch auf Clients rot. Bisher zählte der Eintrag „Windows Defender“ im Sicherheitscenter als vorhandener Virenschutz und verdeckte das.
+- **SMBv1:** Angezeigt und bewertet wird die wirksame Einstellung. Bisher blieb das Feld leer, wenn in der Registrierung nichts eingetragen war, und ein durch die Windows-Vorgabe aktives SMBv1 wurde nicht gemeldet.
+- Statt leerer Zeilen steht „keine Konten“, „nicht installiert“, „entfällt (Domänencontroller ...)“ oder „nicht ermittelbar“ (Kennwort läuft nie ab, Gastkonto, SMBv1, Office, Virenschutz), auch in den Berichten.
+- **Geräte-Hygiene G05:** Server mit fremdem Virenschutz gelten nicht mehr als ungeschützt, und Bitdefender wird nicht mehr mit Microsoft Defender verwechselt.
+
 ## Neu in v5.8.1: TeamViewer-ID lesen repariert
 
 - `Get-DUTeamViewerId` brach immer mit „Es wurde kein Parameter gefunden, der dem Parameternamen "Targets" entspricht“ ab. Betroffen waren der Menüpunkt *TeamViewer-Sitzung* in der Oberfläche und der Auftrag *TeamViewer-ID lesen* aus WinDomain Toolkit Plus.

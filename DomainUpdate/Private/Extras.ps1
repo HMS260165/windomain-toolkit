@@ -62,8 +62,9 @@ function Get-DUSecurityRating {
     $s = $o.Security; $e = $o.Events
     if ($s) {
         if ($s.BitLocker -in 'Off', '0') { $red += 'BitLocker aus (Systemlaufwerk)' } elseif ($s.BitLocker -notin 'On', '1') { $yellow += "BitLocker: $($s.BitLocker)" }
-        if ($s.DefenderRealtime -eq $false -and -not $s.AvProducts) { $red += 'Echtzeitschutz aus' }
-        elseif ($null -eq $s.DefenderRealtime -and -not $s.AvProducts) { $yellow += 'Virenschutz nicht ermittelbar' }
+        $fremdAv = @(Get-DUForeignAv $s.AvProducts)   # Defender selbst steht auf Clients immer in der Liste und zählt hier nicht
+        if ($s.DefenderRealtime -eq $false -and -not $fremdAv) { $red += 'Echtzeitschutz aus' }
+        elseif ($null -eq $s.DefenderRealtime -and -not $fremdAv) { $yellow += 'Virenschutz nicht ermittelbar' }
         if ($null -ne $s.SignatureAgeDays -and [int]$s.SignatureAgeDays -gt 7) { $red += "Virensignaturen $($s.SignatureAgeDays) Tage alt" } elseif ($null -ne $s.SignatureAgeDays -and [int]$s.SignatureAgeDays -gt 2) { $yellow += "Virensignaturen $($s.SignatureAgeDays) Tage alt" }
         if ($s.FirewallOff -eq $true) { $red += "Firewall aus ($($s.Firewall))" }
         if ($s.SecureBoot -in 'False', $false) { $yellow += 'Secure Boot aus' }
@@ -105,14 +106,14 @@ function Get-DUSecurityStatus {
         if (-not $o -or -not $o.ComputerName) { continue }
         $c = $comp[([string]$o.ComputerName).ToUpper()]
         $r = Get-DUSecurityRating $o $c
-        $s = $o.Security; $e = $o.Events
+        $s = $o.Security; $e = $o.Events; $tx = Get-DUSecurityText $o
         [pscustomobject]@{
             Computer = $o.ComputerName; Ampel = $r.Light; Gruende = $r.Reasons
-            BitLocker = $s.BitLocker; Echtzeitschutz = $s.DefenderRealtime; SignaturAlterTage = $s.SignatureAgeDays; Virenschutz = $s.AvProducts
-            Firewall = $s.Firewall; SecureBoot = $s.SecureBoot; TPM = $s.Tpm; LokaleAdmins = $s.LocalAdmins; KennwortLaeuftNieAb = $s.PwdNeverExpires
-            RDP = $s.RdpEnabled; LAPS = $s.LapsInstalled
+            BitLocker = $s.BitLocker; Echtzeitschutz = $s.DefenderRealtime; SignaturAlterTage = $s.SignatureAgeDays; Virenschutz = $tx.Virenschutz
+            Firewall = $s.Firewall; SecureBoot = $s.SecureBoot; TPM = $s.Tpm; LokaleAdmins = $s.LocalAdmins; KennwortLaeuftNieAb = $tx.KennwortNieAb
+            SMBv1 = $tx.Smb1; RDP = $s.RdpEnabled; LAPS = $s.LapsInstalled
             OffeneUpdates = $(if ($c) { $c.Pending } else { '' }); LetzterHotfix = $o.LastHotfix
-            WindowsAktivierung = $o.WindowsActivation; OEMKeyImBios = $o.OemKeyInBios; Office = (@($o.Office) -join '; ')
+            WindowsAktivierung = $o.WindowsActivation; OEMKeyImBios = $o.OemKeyInBios; Office = $tx.Office
             Hersteller = $o.Manufacturer; Modell = $o.Model; Seriennummer = $o.SerialNumber; BIOSDatum = $o.BiosDate; OSInstalliert = $o.OSInstallDate
             Garantie = (Get-DUWarrantyUrl -Manufacturer $o.Manufacturer -Serial $o.SerialNumber)
             Systemfehler = $e.SystemErrors; Anwendungsfehler = $e.AppErrors; Bluescreens = $e.Bluescreens; UnerwartetAus = $e.UnexpectedShutdowns; StromAus41 = $e.KernelPower41
@@ -149,9 +150,9 @@ table{border-collapse:collapse;margin:6px 0 12px}td,th{border:1px solid #ccc;pad
 @media print{body{margin:0;font-size:10px}table{font-size:9px}tr{page-break-inside:avoid}h2{page-break-before:always}td,span,th{print-color-adjust:exact;-webkit-print-color-adjust:exact}}@page{size:A4 landscape;margin:10mm}
 </style></head><body><h1>Sicherheit, Lizenzen und Ereignisse</h1><p class="m">Erstellt $(Get-Date -Format 'dd.MM.yyyy HH:mm') mit DomainUpdate - $($rows.Count) Rechner (Stand der jeweiligen Systemdetails)</p>
 <p class="kpi"><span style="background:#EF9A9A">Rot $(& $cnt 'Rot')</span><span style="background:#FFE082">Gelb $(& $cnt 'Gelb')</span><span style="background:#C8E6C9">Grün $(& $cnt 'Grün')</span></p>
-<h2 style="page-break-before:avoid">Sicherheitsampel</h2><table><tr><th>Computer</th><th>Ampel</th><th>Gründe</th><th>BitLocker</th><th>Echtzeit</th><th>Signaturen</th><th>Firewall</th><th>Secure Boot</th><th>Lokale Admins</th><th>Offene Updates</th></tr>
+<h2 style="page-break-before:avoid">Sicherheitsampel</h2><table><tr><th>Computer</th><th>Ampel</th><th>Gründe</th><th>BitLocker</th><th>Virenschutz</th><th>Echtzeit</th><th>Signaturen</th><th>Firewall</th><th>Secure Boot</th><th>Lokale Admins</th><th>Offene Updates</th></tr>
 "@)
-        foreach ($r in $rows) { [void]$sb.Append("<tr><td>$(& $enc $r.Computer)</td><td style='background:$($col[$r.Ampel]);font-weight:600'>$(& $enc $r.Ampel)</td><td>$(& $enc $r.Gruende)</td><td>$(& $enc $r.BitLocker)</td><td>$(if ($r.Echtzeitschutz -eq $true) { 'an' } elseif ($r.Echtzeitschutz -eq $false) { 'aus' } else { & $enc $r.Echtzeitschutz })</td><td>$(if ($null -ne $r.SignaturAlterTage) { "$($r.SignaturAlterTage) T." })</td><td>$(& $enc $r.Firewall)</td><td>$(& $enc $r.SecureBoot)</td><td>$(& $enc $r.LokaleAdmins)</td><td>$(& $enc $r.OffeneUpdates)</td></tr>") }
+        foreach ($r in $rows) { [void]$sb.Append("<tr><td>$(& $enc $r.Computer)</td><td style='background:$($col[$r.Ampel]);font-weight:600'>$(& $enc $r.Ampel)</td><td>$(& $enc $r.Gruende)</td><td>$(& $enc $r.BitLocker)</td><td>$(& $enc $r.Virenschutz)</td><td>$(if ($r.Echtzeitschutz -eq $true) { 'an' } elseif ($r.Echtzeitschutz -eq $false) { 'aus' } else { 'nicht ermittelbar' })</td><td>$(if ($null -ne $r.SignaturAlterTage) { "$($r.SignaturAlterTage) T." })</td><td>$(& $enc $r.Firewall)</td><td>$(& $enc $r.SecureBoot)</td><td>$(& $enc $r.LokaleAdmins)</td><td>$(& $enc $r.OffeneUpdates)</td></tr>") }
         [void]$sb.Append('</table><h2>Lizenzen und Garantie</h2><table><tr><th>Computer</th><th>Windows-Aktivierung</th><th>OEM-Key im BIOS</th><th>Office</th><th>Hersteller / Modell</th><th>Seriennummer</th><th>BIOS vom</th><th>OS installiert</th><th>Garantie</th></tr>')
         foreach ($r in $rows) { [void]$sb.Append("<tr><td>$(& $enc $r.Computer)</td><td>$(& $enc $r.WindowsAktivierung)</td><td>$(if ($r.OEMKeyImBios) { 'ja' } else { 'nein' })</td><td>$(& $enc $r.Office)</td><td>$(& $enc "$($r.Hersteller) $($r.Modell)")</td><td>$(& $enc $r.Seriennummer)</td><td>$(& $enc $r.BIOSDatum)</td><td>$(& $enc $r.OSInstalliert)</td><td>$(if ($r.Garantie) { "<a href='$(& $enc $r.Garantie)' target='_blank'>prüfen</a>" })</td></tr>") }
         [void]$sb.Append('</table><h2>Ereignisprotokoll</h2><table><tr><th>Computer</th><th>Tage</th><th>Systemfehler</th><th>Anwendungsfehler</th><th>Bluescreens</th><th>Unerwartet aus</th><th>Stromausfall (41)</th><th>Fehlanmeldungen</th><th>häufigste Fehlanmeldungen</th></tr>')
