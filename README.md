@@ -596,6 +596,10 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.8.1: TeamViewer-ID lesen repariert
+
+- `Get-DUTeamViewerId` brach immer mit „Es wurde kein Parameter gefunden, der dem Parameternamen "Targets" entspricht“ ab. Betroffen waren der Menüpunkt *TeamViewer-Sitzung* in der Oberfläche und der Auftrag *TeamViewer-ID lesen* aus WinDomain Toolkit Plus.
+
 ## Neu in v5.8.0: Installierte Worker werden bei jedem Scan und Update mitgezogen
 
 - Bei jedem **Scan (Update-Prüfung)** und jeder **Installation** prüft das Toolkit auf jedem erreichten Client, ob dort der Worker dauerhaft installiert ist (geplanter Task *DomainUpdate-Scheduled*). Wenn ja, wird er auf die aktuelle Version gebracht: `Worker.ps1`, `version.txt`, `job-scheduled.json` (Zeitplan-Einstellungen) und der Task. Ist schon alles aktuell, passiert nichts. Im Protokoll steht je Client „Installierter Worker von vX auf vY aktualisiert“; ein Fehler dabei bricht den eigentlichen Lauf nicht ab.
