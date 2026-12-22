@@ -133,7 +133,7 @@ $script:DULogRules = @(
 )
 
 function Get-DULogAnalysisSettings([hashtable]$Config) {
-    $s = @{ Days = 7; MaxEvents = 500; TopErrors = 10; TopYellow = 50; Disabled = @(); Thresholds = @{}; MinLogDays = 7 }
+    $s = @{ Days = 7; MaxEvents = 500; TopErrors = 10; TopYellow = 50; Disabled = @(); Thresholds = @{}; MinLogDays = 7; Intrusion = $true; DhcpDns = $true; KnownAddresses = @() }
     if ($Config -and $Config.LogAnalysis) { foreach ($k in @($Config.LogAnalysis.Keys)) { $s[$k] = $Config.LogAnalysis[$k] } }
     $s
 }
@@ -285,6 +285,7 @@ function Get-DULogAnalysis {
     <#
     .SYNOPSIS  Loganalyse: Ereignisprotokolle (System, Anwendung, Sicherheit, Defender, PowerShell, AD/DNS/DFSR) von Arbeitsstationen und Servern
                nach festen Regeln auswerten - Datenträger, Abstürze, Dienste, Updates, Domäne, Anmeldungen, Schadsoftware, Replikation. Nur lesen.
+               Dazu die Angriffsprüfung (Zeilen E..) und die Prüfung der DHCP-Server (D..), abschaltbar mit LogAnalysis.Intrusion bzw. LogAnalysis.DhcpDns.
     .PARAMETER ComputerName  Computer; ohne Angabe alle aktiven Windows-Computer aus dem AD (im Lokal-Update-Tool dieser Computer).
     .PARAMETER Days          Zeitraum in Tagen (Standard 7, LogAnalysis.Days).
     .PARAMETER Rule          Nur diese Regeln (Ids aus Get-DULogRule).
@@ -301,11 +302,11 @@ function Get-DULogAnalysis {
         foreach ($f in @($j.Findings)) { if ($want.Count -and $f.Computer -notin $want) { continue }; $f }
         return
     }
+    $extra = @()
     if (-not $Data) {
         if (-not $ComputerName -and (Test-DULokal)) { $ComputerName = @($env:COMPUTERNAME) }
         if (-not $ComputerName) {
-            $ctx = Get-DUAdContext
-            $ComputerName = @(Search-DUAd -Base $ctx.Dn -Filter '(&(objectCategory=computer)(operatingSystem=Windows*)(!(userAccountControl:1.2.840.113556.1.4.803:=2)))' -Props 'dNSHostName', 'name' | ForEach-Object { if ($_.dNSHostName) { [string]$_.dNSHostName } else { [string]$_.name } } | Where-Object { $_ } | Sort-Object -Unique)
+            $ComputerName = @(Get-DUAdWindowsComputer)
         }
         $rules = @($script:DULogRules | Where-Object { @($set.Disabled) -notcontains $_.Id -and (-not $Rule -or $Rule -contains $_.Id) })
         # nur serialisierbare Werte übergeben (WinRM)
@@ -313,8 +314,16 @@ function Get-DULogAnalysis {
         Write-DULog "Loganalyse: $(@($ComputerName).Count) Computer, $($set.Days) Tage, $($ship.Count) Regeln …"
         $Data = @(foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:DULogBlock -ArgumentList (@(, $ship) + @([int]$set.Days, [int]$set.MaxEvents, [int]$set.TopErrors)) -Credential $Credential)) {
                 if ($r.Ok -and $r.Data) { $r.Data } else { [pscustomobject]@{ Name = ($r.ComputerName -split '\.')[0]; Error = $(if ($r.Error) { [string]$r.Error } else { 'keine Daten' }) } } })
+        # Angriffe von außen und DHCP-Server, nur auf erreichbaren Computern und nicht bei der Suche nach einzelnen Regeln
+        $dead = @($Data | Where-Object { $_.Error } | ForEach-Object { ([string]$_.Name -split '\.')[0] })
+        if (-not $Rule) { $extra = @(Get-DUExposureFindings -ComputerName @($ComputerName | Where-Object { ($_ -split '\.')[0] -notin $dead }) -Days $set.Days -Config $cfg -Settings $set -Credential $Credential) }
     }
     $find = @(Get-DULogAnalysisFindings -Data $Data -Settings $set)
+    if ($extra) {
+        # je Computer: Zusammenfassung, dann alles nach Dringlichkeit
+        $order = @{ Rot = 0; Gelb = 1; Info = 2 }
+        $find = @(foreach ($g in @($find + $extra | Group-Object Computer)) { $g.Group | Sort-Object { [int]($_.Id -ne 'L00') }, { $order[[string]$_.Ampel] }, { [int]($_.Id -notin 'E00', 'D01') }, Id })
+    }
     $keep = @()
     if (Test-Path $cp) { try { $old = Get-Content $cp -Raw -Encoding UTF8 | ConvertFrom-Json; $now = @($find | ForEach-Object Computer | Sort-Object -Unique); $keep = @($old.Findings | Where-Object { $_.Computer -notin $now }) } catch { } }
     try { [pscustomobject]@{ Created = (Get-Date).ToString('o'); Days = $set.Days; Findings = @($keep + $find) } | ConvertTo-Json -Depth 4 | Set-Content -Path $cp -Encoding UTF8 -WhatIf:$false } catch { Write-DULog "Loganalyse speichern: $($_.Exception.Message)" 'WARN' }
@@ -405,7 +414,7 @@ function Export-DULogAnalysisReport {
 body{font-family:Segoe UI,Arial,sans-serif;margin:24px;color:#222;font-size:13px}h1{color:#1f4e79}h2{background:#1f4e79;color:#fff;padding:6px 10px;margin-top:28px}
 table{border-collapse:collapse;margin:6px 0 12px;width:100%}td,th{border:1px solid #ccc;padding:4px 7px;text-align:left;vertical-align:top}th{background:#eef3f8}.m{color:#777;font-size:11px}
 @media print{body{margin:0;font-size:10px}tr{page-break-inside:avoid}td{print-color-adjust:exact;-webkit-print-color-adjust:exact}}@page{size:A4 landscape;margin:10mm}
-</style></head><body><h1>Loganalyse: Ereignisprotokolle der Arbeitsstationen und Server</h1><p class="m">Erstellt $(Get-Date -Format 'dd.MM.yyyy HH:mm') mit dem WinDomain Toolkit - nur lesend, Regeln L01-L34, häufige Fehler L99</p>
+</style></head><body><h1>Loganalyse: Ereignisprotokolle der Arbeitsstationen und Server</h1><p class="m">Erstellt $(Get-Date -Format 'dd.MM.yyyy HH:mm') mit dem WinDomain Toolkit - nur lesend, Regeln L01-L34, häufige Fehler L99, Angriffe von außen E, DHCP und DNS D</p>
 <table><tr><th>Ampel</th><th>Computer</th><th>Rot</th><th>Gelb</th></tr>$($sum -join '')</table>$($sec -join '')</body></html>
 "@
     $h = Join-Path $Path 'Loganalyse.html'; [IO.File]::WriteAllText($h, $html, (New-Object Text.UTF8Encoding($true)))

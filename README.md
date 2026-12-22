@@ -61,7 +61,7 @@ DomainUpdate\
 │  ├─ Gruppen.cmd                    Gruppen anzeigen/anlegen/kopieren, Mitglieder pflegen, Gruppen übertragen
 │  └─ Persoenliche-Laufwerke.cmd     Freigabe Home$ / Umleitung$ einrichten, Basisordner anlegen, Ordnerumleitung
 ├─ Geraete-Hygiene\  Geraete-Pruefung.cmd, Geraete-Korrektur.cmd, Temp-Leeren.cmd, LAPS-Einrichten.cmd, Netzwerkgeraete-Pruefung.cmd, Treiber-BIOS.cmd
-├─ Ueberwachung\    Ueberwachung.cmd (offene Updates nach KEV/EPSS, Zertifikate, Datensicherung), Freigaben-Pruefung.cmd, Sicherheitsbericht.cmd
+├─ Ueberwachung\    Ueberwachung.cmd (offene Updates nach KEV/EPSS, Zertifikate, Datensicherung), Loganalyse.cmd, Angriffspruefung.cmd, DHCP-DNS-Konto.cmd, Freigaben-Pruefung.cmd, Sicherheitsbericht.cmd
 ├─ AD-Hygiene\
 │  ├─ AD-Pruefung.cmd                AD-Prüfung mit Ampel + Bericht (ändert nichts)
 │  ├─ AD-Korrektur.cmd               Korrektur zu einem Prüfpunkt (Vorschau, Rückfrage, Sicherung)
@@ -596,6 +596,20 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.9.0: Angriffe aus dem Internet und DHCP-Anmeldedaten erkennen
+
+- **Angriffsprüfung:** Hat sich jemand von einer öffentlichen Adresse angemeldet oder es versucht (Anmeldungen, Remotedesktop)? Welche Konten, Administratoren, Dienste, Aufgaben und Programme sind neu? Welche Dienste sind von außen erreichbar, z. B. durch eine Portweiterleitung? Nur lesen. „Nichts gefunden“ gilt nur, soweit das Sicherheitsprotokoll zurückreicht, das Ergebnis nennt den Zeitpunkt.
+- **DHCP-Server und DNS:** Trägt der DHCP-Server Namen mit einem Konto im DNS ein, dessen Kennwort geändert wurde, zählt Windows laufend Fehlanmeldungen von `::1` ohne Prozess, das Konto wird gesperrt und Namen im DNS veralten. Die Prüfung findet das (rot) und meldet auch Administratorkonten an dieser Stelle (gelb).
+- **Dienstkonto einrichten:** legt auf Wunsch das einfache Konto `svc-dhcp-dns` an und trägt es im DHCP-Server und beim Ausfallpartner ein. Das Kennwort wird ausgewürfelt, nie angezeigt und nirgends gespeichert. Mit Vorschau, Rückfrage und Rückweg.
+- Beide Prüfungen laufen bei jeder **Loganalyse** und beim Neuerfassen der **Sicherheitsampel** mit. Funde stehen bis zu acht Tage als Grund in der Ampel, Computer können dadurch neu rot werden. Einzeln: Menü *Prüfen und Überwachen* bzw. `Ueberwachung\Angriffspruefung.cmd` und `Ueberwachung\DHCP-DNS-Konto.cmd`.
+- Einstellungen im Abschnitt `LogAnalysis` (optional): `KnownAddresses` für eigene öffentliche Adressen (Büro, VPN), `Intrusion` und `DhcpDns` zum Abschalten. Auf einem Gateway von WinDomain Toolkit Plus prüft Plus selbst, doppelte Zeilen gibt es nicht.
+
+```powershell
+Get-DUIntrusionCheck -ComputerName PC01 -Days 30 | Format-List Ampel, Bereich, Pruefung, Details, Empfehlung
+Get-DUDhcpDnsCheck | Format-Table Computer, Ampel, Pruefung, Details -Wrap
+Set-DUDhcpDnsAccount -ComputerName SERVER01 -WhatIf      # ohne -WhatIf mit Rückfrage, -Undo nimmt zurück
+```
+
 ## Neu in v5.8.2: Virenschutz auf Servern erkannt
 
 - **Virenschutz-Produkte** war auf Windows Server immer leer, auch wenn Microsoft Defender lief: Das Toolkit fragte nur das Windows-Sicherheitscenter, das es auf Servern nicht gibt. Jetzt werden Defender über seinen Status bzw. Dienst und andere Produkte (ESET, Sophos, Bitdefender, Kaspersky, Trend Micro, Symantec, Trellix/McAfee, SentinelOne, CrowdStrike, G DATA, Avast, AVG, Avira, WithSecure, Webroot, Panda/WatchGuard, Cylance, Cortex XDR) über ihre Dienste erkannt. Bei unbekannten Produkten steht der Hersteller des Filtertreibers.
@@ -798,7 +812,7 @@ Weil die Zielversion die neue Version zurückhält, erscheint sie meist nicht al
 | Richtlinien | GPOs, Kennwort, Laufwerke, Druckerzuweisungen, Sicherheitsvorlagen, GPO-Sicherungen | `Richtlinien\` |
 | Drucker | verwalten, Bericht, Druckerhygiene | `Drucker\` |
 | Netzwerk | Netzwerkplan, Netzwerk & Domäne erfassen/Doku, Netzwerkgeräte und Fernwartung, MAC-Herstellerliste | `Dokumentation\`, `Geraete-Hygiene\Netzwerkgeraete-Pruefung.cmd` |
-| Prüfen und Überwachen | Active Directory, Arbeitsstationen und Server, Sicherheitsampel, Freigaben, Zertifikate, Datensicherung, Monatsbericht | `AD-Hygiene\`, `Geraete-Hygiene\`, `Ueberwachung\` |
+| Prüfen und Überwachen | Active Directory, Arbeitsstationen und Server, Sicherheitsampel, Loganalyse, Angriffsprüfung, DHCP-Server und DNS, Freigaben, Zertifikate, Datensicherung, Monatsbericht | `AD-Hygiene\`, `Geraete-Hygiene\`, `Ueberwachung\` |
 | Sicherheit | LAPS (WS_Admin), gMSA, Skripte signieren, WinRM über HTTPS | `Einrichtung\`, `Geraete-Hygiene\LAPS-Einrichten.cmd` |
 | Einrichtung | Worker, WinRM, Server-Cache, RSAT, Rechner außerhalb der Domäne, Notfall-Einrichtung | `Einrichtung\`, `Tools\` |
 | Hilfe | Anleitung, „Wo finde ich was?“ | – |

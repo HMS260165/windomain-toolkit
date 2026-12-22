@@ -28,6 +28,7 @@ Lizenz: [MIT](LICENSE). Fehler und Wünsche gern als [Issue](https://github.com/
 | Neustart | jetzt, geplant oder wiederkehrend – wartet immer, bis laufende Installationen fertig sind |
 | Software | installieren, deinstallieren, Inventar; Treiber und BIOS (Dell Command Update) |
 | Loganalyse | Ereignisprotokolle nach Regeln auswerten (Datenträger, Abstürze, Bluescreens, Dienste, Updates, Fehlanmeldungen, Defender, PowerShell) mit Ampel, häufigste Fehler, Protokollgröße; Ereignisse suchen |
+| **Angriffsprüfung** | Anmeldungen und Fehlversuche aus dem Internet (z. B. offener Remotedesktop), neue Konten, Administratoren, Dienste, Aufgaben und Programme, von außen erreichbare Dienste. Läuft bei jeder Loganalyse mit, nur lesen. „Nichts gefunden“ gilt nur, soweit das Protokoll zurückreicht |
 | Gerät prüfen | Sicherheit, Betrieb und Härtung mit Ampel und Herstellerlink (Defender, Firewall, BitLocker, Secure Boot, TPM, Kontosperre, SMBv1, Speicherplatz, Ereignisse …) |
 | Sicherheitsvorlagen | Defender, Microsoft 365 Apps, Edge, Chrome nach Hersteller-Baseline (Basis / Empfohlen / Streng) direkt lokal setzen, rückgängig machbar. Eigene Werte werden gespeichert, bleiben änderbar und lassen sich jederzeit erneut setzen |
 | Kennwortrichtlinie | lokale Kennwort- und Sperrrichtlinie nach Microsoft-Empfehlung, BSI-Orientierung oder eigenen Werten (werden gemerkt und beim nächsten Mal vorbelegt) |
@@ -55,6 +56,7 @@ LokalUpdate\
 │  ├─ Geraete-Pruefung.cmd           diesen Computer prüfen (Ampel, Empfehlung, Link), Bericht HTML/PDF/CSV
 │  ├─ Datensicherung-Zertifikate.cmd Datensicherung und ablaufende Zertifikate
 │  ├─ Loganalyse.cmd                 Ereignisprotokolle auswerten (Regeln mit Ampel), Ereignisse suchen
+│  ├─ Angriffspruefung.cmd           Zugriffe aus dem Internet, neue Konten und Dienste, offene Ports
 │  └─ System-Details.cmd             Systemdetails als HTML-Bericht
 ├─ Sicherheit\
 │  ├─ Sicherheitsvorlagen.cmd        Defender/Office/Edge/Chrome prüfen und setzen
@@ -83,6 +85,7 @@ Test-DULocalPasswordPolicy -Profile Microsoft
 Get-DULocalAccount
 Get-DUDeviceHealth
 Get-DULogAnalysis -Days 7                                   # Ereignisprotokolle auswerten
+Get-DUIntrusionCheck -Days 30                               # Zugriffe aus dem Internet prüfen
 Search-DUEventLog -Level Kritisch, Fehler -Hours 24         # Ereignisse suchen
 Get-DUDomainDoc                                             # Netzwerk scannen (Netze dieses Computers; -Subnet 192.168.1.0/24)
 Export-DUNetworkMap -Format Html,Pdf -Open                  # Netzwerkplan speichern und öffnen
