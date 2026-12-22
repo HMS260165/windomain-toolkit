@@ -32,6 +32,7 @@ $script:DUDevDocs = @{
     G19 = 'https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-server-2008-R2-and-2008/cc732713(v=ws.10)'
     G20 = 'https://learn.microsoft.com/en-us/windows/deployment/update/waas-restart'
     G21 = 'https://learn.microsoft.com/en-us/windows-server/networking/windows-time-service/How-the-Windows-Time-Service-Works'
+    G22 = 'https://learn.microsoft.com/en-us/windows-server/identity/ad-ds/manage/understand-service-accounts'
     E01 = 'https://support.Microsoft.com/kb/2028504'
     E02 = 'https://learn.microsoft.com/en-us/troubleshoot/windows-server/performance/troubleshoot-stop-errors-guidance'
     E03 = 'https://learn.microsoft.com/en-us/troubleshoot/windows-server/backup-and-storage/troubleshoot-data-corruption-and-disk-errors'
@@ -198,6 +199,8 @@ $script:DeviceHealthBlock = {
     $r.ErrRecent = $recent.Count; $r.ErrAvg = 0.0; if ($Days -gt 1) { $r.ErrAvg = [math]::Round($before.Count / ($Days - 1), 1) }
     $r.ErrTop = @($recent | Group-Object { "$($_.ProviderName) $($_.Id)" } | Sort-Object Count -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Name) ($($_.Count)x)" })
     $r.ErrNew = @($recent | Where-Object { -not $prevSrc.ContainsKey("$($_.ProviderName)|$($_.Id)") } | Group-Object { "$($_.ProviderName) $($_.Id)" } | Select-Object -First 8 | ForEach-Object { "$($_.Name) ($($_.Count)x): $(& $first $_.Group[0].Message 140)" })
+    #<DIENSTKONTEN>#
+    $r.SvcLogons = $lg.ToArray(); $r.SvcLogonGaps = $gap.ToArray()
     [pscustomobject]$r
 }
 
@@ -205,7 +208,7 @@ function Get-DUDeviceHealthData {
     # Rohdaten aller Geräte per WinRM (parallel); nicht erreichbare Geräte mit Fehlertext
     param([Parameter(Mandatory)][string[]]$ComputerName, [hashtable]$Settings, [pscredential]$Credential)
     if (-not $Settings) { $Settings = Get-DUDeviceHealthSettings $null }
-    $out = @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock (Add-DUAvDetection $script:DeviceHealthBlock) -ArgumentList @([int]$Settings.Days, [int]$Settings.TempDays) -Credential $Credential)
+    $out = @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock (Add-DULogonScan (Add-DUAvDetection $script:DeviceHealthBlock)) -ArgumentList @([int]$Settings.Days, [int]$Settings.TempDays) -Credential $Credential)
     foreach ($o in $out) {
         if ($o.Ok -and $o.Data) { $d = $o.Data; $d | Add-Member -NotePropertyName Target -NotePropertyValue $o.ComputerName -Force; $d | Add-Member -NotePropertyName Error -NotePropertyValue $null -Force; $d }
         else { [pscustomobject]@{ Name = (([string]$o.ComputerName) -split '\.')[0].ToUpper(); Target = $o.ComputerName; Error = [string]$o.Error } }
@@ -226,7 +229,7 @@ function Get-DUDeviceLapsAd {
 
 function Get-DUDeviceHealthFindings {
     <# Bewertet die Rohdaten. Ergebnis je Gerät und Prüfpunkt: Computer, Id, Bereich, Pruefung, Ampel, Wert, Empfehlung, Fix, Haertung, Doku #>
-    param([Parameter(Mandatory)][object[]]$Data, [hashtable]$Settings, [hashtable]$Laps, [datetime]$Now = (Get-Date))
+    param([Parameter(Mandatory)][object[]]$Data, [hashtable]$Settings, [hashtable]$Laps, [object]$Accounts, [datetime]$Now = (Get-Date))
     if (-not $Settings) { $Settings = Get-DUDeviceHealthSettings $null }
     if (-not $Laps) { $Laps = @{} }
     $out = New-Object System.Collections.Generic.List[object]
@@ -307,6 +310,20 @@ function Get-DUDeviceHealthFindings {
             if ($gu) { & $F 'G13' 'Konten' 'Gastkonto' $(if ($gu.Enabled) { 'Rot' } else { 'Grün' }) "$($gu.Name): $(if ($gu.Enabled) { 'AKTIV' } else { 'deaktiviert' })" $(if ($gu.Enabled) { 'Gastkonto deaktivieren.' } else { 'In Ordnung.' }) $(if ($gu.Enabled) { 'GuestOff' } else { '' }) }
         }
 
+        # --- Dienste und Aufgaben unter Benutzerkonten: hier nur Clients, Server und DCs stehen in der AD-Prüfung (V1 bis V3)
+        if ($isClient -and $d.PSObject.Properties['SvcLogons']) {
+            $rk = @{ Admin = 0; AdminGmsa = 1; Unbekannt = 2; Person = 2; Dienst = 3 }
+            $sl = @(foreach ($l in @($d.SvcLogons)) { if (-not $l) { continue }
+                    $p = ([string]$l).Split("`t"); if ($p.Count -lt 4) { continue }
+                    $inDom = [bool]($Accounts -and $p[3] -and $p[3].StartsWith("$($Accounts.DomainSid)-")); $u = if ($inDom) { $Accounts.Accounts[$p[3]] } else { $null }
+                    $sam = if ($u) { $u.Sam } else { ($p[2] -split '\\')[-1] }
+                    $kl = Get-DULogonClass -Sid $p[3] -Sam $sam -InDomain $inDom -Found ([bool]$u) -Admin ([bool]($u -and $u.Admin)) -Spn ([bool]($u -and $u.Spn))
+                    if ($kl -ne 'Gmsa') { [pscustomobject]@{ Rang = $rk[$kl]; Text = "$($p[0]) '$($p[1])' ($(if ($kl -eq 'Unbekannt') { "$($p[2]), nicht auflösbar" } elseif ($inDom) { $sam } else { $p[2] }))" } } }) | Sort-Object Rang
+            $gp = @($d.SvcLogonGaps | Where-Object { $_ }); $top = if ($sl) { @($sl)[0].Rang } else { 9 }
+            $gt = if ($gp) { " (nicht lesbar: $($gp -join ', '))" } else { '' }
+            & $F 'G22' 'Konten' 'Dienste und Aufgaben mit Benutzerkonto' $(if ($top -eq 0) { 'Rot' } elseif ($top -lt 3 -or $gp) { 'Gelb' } elseif ($sl) { 'Info' } else { 'Grün' }) "$(if ($sl) { Format-DULogonList @($sl | ForEach-Object Text) } else { 'keine' })$gt" $(if ($sl) { 'Wer den Computer übernimmt, kann gespeicherte Kennwörter auslesen. Administratorkonten gehören nie in Dienste oder Aufgaben eines Arbeitsplatzes. Abhilfe: SYSTEM oder ein eigenes Dienstkonto mit den nötigen Rechten, möglichst gMSA. Einzeln umstellen und testen.' } elseif ($gp) { 'Dienste oder Aufgaben ließen sich nicht lesen, das Ergebnis ist unvollständig.' } else { 'In Ordnung.' }) ''
+        }
+
         # --- Härtung
         & $F 'G09' 'Härtung' 'SMBv1' $(if ($d.Smb1 -or $d.Smb1Feature -match '^(Enabled|Installed)$') { 'Rot' } else { 'Grün' }) "Server-SMB1 $(if ($d.Smb1) { 'an' } else { 'aus' }), Feature $(if ($d.Smb1Feature) { $d.Smb1Feature } else { '-' })" $(if ($d.Smb1 -or $d.Smb1Feature -match '^(Enabled|Installed)$') { 'SMBv1 abschalten (WannaCry/EternalBlue).' } else { 'In Ordnung.' }) $(if ($d.Smb1 -or $d.Smb1Feature -match '^(Enabled|Installed)$') { 'Smb1Off' } else { '' })
         & $F 'G14' 'Härtung' 'WDigest (Klartext-Kennwörter)' $(if ([string]$d.WDigest -eq '1') { 'Rot' } else { 'Grün' }) $(if ($null -eq $d.WDigest) { 'nicht gesetzt (Standard: aus)' } else { "UseLogonCredential = $($d.WDigest)" }) $(if ([string]$d.WDigest -eq '1') { 'WDigest-Zwischenspeicher abschalten (UseLogonCredential = 0).' } else { 'In Ordnung.' }) $(if ([string]$d.WDigest -eq '1') { 'WDigestOff' } else { '' })
@@ -365,7 +382,10 @@ function Get-DUDeviceHealth {
         $Data = @(Get-DUDeviceHealthData -ComputerName $ComputerName -Settings $set -Credential $Credential)
     }
     $laps = if ($lokal) { @{} } else { Get-DUDeviceLapsAd -Name @($Data | ForEach-Object { ([string]$_.Name).ToUpper() }) }
-    $find = @(Get-DUDeviceHealthFindings -Data $Data -Settings $set -Laps $laps)
+    $acc = $null
+    if (-not $lokal) { $sids = @($Data | Where-Object { [int]$_.ProductType -eq 1 } | ForEach-Object { @($_.SvcLogons) } | Where-Object { $_ } | ForEach-Object { ([string]$_).Split("`t")[-1] })
+        if ($sids) { try { $acc = Get-DULogonAccount -Sid $sids } catch { Write-DULog "Dienstkonten nachschlagen: $($_.Exception.Message)" 'WARN' } } }
+    $find = @(Get-DUDeviceHealthFindings -Data $Data -Settings $set -Laps $laps -Accounts $acc)
     if ($lokal) { $find = @(Update-DULokalDeviceFindings -Findings $find) }
     $order = @{ Rot = 0; Gelb = 1; Info = 2; 'Grün' = 3 }
     $find = @($find | Sort-Object Computer, @{ e = { if ($_.Bereich -eq 'Information') { -1 } else { $order[$_.Ampel] } } }, Id)

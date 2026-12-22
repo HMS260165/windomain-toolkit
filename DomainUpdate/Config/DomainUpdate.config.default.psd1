@@ -323,5 +323,8 @@
         MinLogDays = 7       # Protokolle, die weniger Tage zurückreichen, gelten als zu klein
         Disabled   = @()     # Regeln abschalten, z. B. @('L27', 'L14')
         Thresholds = @{}     # eigene Schwellen Gelb/Rot, z. B. @{ L15 = @(50, 500) }
+        Intrusion  = $true   # ab v5.9: Angriffsprüfung (Zugriffe aus dem Internet) bei Loganalyse und Sicherheitsampel mitlaufen lassen
+        DhcpDns    = $true   # ab v5.9: Anmeldedaten der DHCP-Server für das DNS mitprüfen
+        KnownAddresses = @() # eigene öffentliche IPv4-Adressen, die kein Angriff sind, z. B. @('203.0.113.10', '198.51.100.0/24')
     }
 }

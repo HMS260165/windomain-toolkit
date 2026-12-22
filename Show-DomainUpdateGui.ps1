@@ -314,6 +314,8 @@ namespace DUGui34 {
           <MenuItem Name="MnuLogSearch" Header="Ereignisse suchen …"/>
           <MenuItem Name="MnuLogReport" Header="Bericht (HTML/CSV)"/>
         </MenuItem>
+        <MenuItem Name="MnuIntrusion" Header="Angriffsprüfung: Zugriffe aus dem Internet …"/>
+        <MenuItem Name="MnuDhcpDns" Header="DHCP-Server und DNS: Anmeldedaten prüfen …"/>
         <MenuItem Name="MnuMonReport" Header="Überwachungsbericht: Updates, Zertifikate, Datensicherung …"/>
         <Separator/>
         <MenuItem Name="MnuSecMonthly" Header="Monatlicher Sicherheitsbericht (alle Bereiche): jetzt erstellen …"/>
@@ -4399,7 +4401,7 @@ function Show-LogGrid {
         @{ Label = 'Anleitung öffnen'; Icon = 0xE897; NeedSel = $true; When = { param($s) [bool]@($s)[0].Doku }; Act = { param($s) Start-Process @($s)[0].Doku } }
         @{ Label = 'Bericht (HTML/CSV)'; Icon = 0xE8A5; NoMenu = $true; Act = { param($s) Start-LogReport } }
         @{ Label = 'Neu prüfen'; Icon = 0xE72C; NoMenu = $true; Act = { param($s) Start-LogAnalysis } }
-    ) 'Nur lesen. Je Computer eine Zusammenfassung, darunter jede Regel mit Treffern (Rot/Gelb ab den Schwellen in LogAnalysis.Thresholds, Info = nur zur Kenntnis), häufige Fehler ohne eigene Regel (L99) und zu kleine Protokolle (L90). "Ereignisse anzeigen" listet die Ereignisse hinter einer Zeile.' { param($r)
+    ) 'Nur lesen. Je Computer eine Zusammenfassung, darunter jede Regel mit Treffern (Rot/Gelb ab den Schwellen in LogAnalysis.Thresholds, Info = nur zur Kenntnis), häufige Fehler ohne eigene Regel (L99), zu kleine Protokolle (L90), Angriffe aus dem Internet (E..) und DHCP-Server (D..). "Ereignisse anzeigen" listet die Ereignisse hinter einer Zeile.' { param($r)
         "$($r.Computer) - $($r.Pruefung) ($($r.Ampel), $($r.Id))`nAnzahl: $($r.Anzahl)  Zeitraum: $($r.Zeitraum)$(if ($r.Details) { "`nDetails: $($r.Details)" })$(if ($r.Beispiel) { "`nBeispiel: $($r.Beispiel)" })$(if ($r.Empfehlung) { "`nEmpfehlung: $($r.Empfehlung)" })$(if ($r.Doku) { "`nLink: $($r.Doku)" })" }
 }
 function Start-LogSearchRun([hashtable]$P, [string]$What) {
@@ -4424,6 +4426,45 @@ function Start-LogReport {
     Start-Detached -Command 'Export-DULogAnalysisReport' -Params @{ Cached = $true; ConfigPath = $ui.TxtConfig.Text } -Label 'Erstelle Bericht Loganalyse …' -OnDone {
         param($out) $f = @($out | Where-Object { $_.FullName })[0]; if ($f) { $h = Join-Path $f.FullName 'Loganalyse.html'; if (Test-Path $h) { Start-Process $h } } }
 }
+# ------------------------------ Angriffsprüfung und DHCP-Server (v5.9) ------------------------------
+$exposureDetail = { param($r) "$($r.Computer) - $($r.Pruefung) ($($r.Ampel), $($r.Id))$(if ($r.Details) { "`n$($r.Details)" })$(if ($r.Empfehlung) { "`nEmpfehlung: $($r.Empfehlung)" })" }
+function Start-IntrusionCheck {
+    if ($script:IsLokal) { $t = @($env:COMPUTERNAME) } else {
+        $t = @(Get-SelectedClients | ForEach-Object Target)
+        if (-not $t -and [System.Windows.MessageBox]::Show("Keine Computer angehakt.`n`nAlle Computer aus dem AD prüfen? Das kann je nach Anzahl einige Minuten dauern.", 'Angriffsprüfung', 'YesNo', 'Question', 'No') -ne 'Yes') { return }
+    }
+    $days = Show-Input 'Zeitraum in Tagen (1-90):' 'Angriffsprüfung' '30'
+    if (-not $days) { return }
+    if ($days -notmatch '^\d+$' -or [int]$days -lt 1 -or [int]$days -gt 90) { [System.Windows.MessageBox]::Show('Bitte eine Zahl von 1 bis 90 eingeben.', 'Angriffsprüfung') | Out-Null; return }
+    $p = @{ ConfigPath = $ui.TxtConfig.Text; Days = [int]$days }; if ($t) { $p.ComputerName = $t }
+    Start-Detached -Command 'Get-DUIntrusionCheck' -Params $p -Label "Angriffsprüfung läuft ($(if ($t) { "$($t.Count) Computer" } else { 'alle Computer' }), $days Tage) …" -OnDone { param($out) if ($script:lastDetachedError) { return }
+        $script:intrusionRows = @($out | Where-Object { $_.Ampel })
+        Show-ActionGrid 'Angriffsprüfung: Zugriffe aus dem Internet' { @($script:intrusionRows) } @('@Ampel=Status', 'Computer', 'Bereich', 'Pruefung=Prüfung', 'Details') @(
+            @{ Label = 'Neu prüfen'; Icon = 0xE72C; NoMenu = $true; Act = { param($s) Start-IntrusionCheck } }
+        ) 'Nur lesen. Anmeldungen und Fehlversuche von öffentlichen Adressen, was seither angelegt wurde und was von außen erreichbar ist. „Nichts gefunden“ gilt nur, soweit das Protokoll zurückreicht. Eigene öffentliche Adressen in LogAnalysis.KnownAddresses eintragen. Rot und Gelb stehen auch in Loganalyse und Sicherheitsampel.' $exposureDetail }
+}
+function Start-DhcpDnsCheck {
+    Start-Detached -Command 'Get-DUDhcpDnsCheck' -Params @{ ConfigPath = $ui.TxtConfig.Text } -Label 'Prüfe die DHCP-Server (Anmeldedaten für das DNS) …' -OnDone { param($out) if ($script:lastDetachedError) { return }
+        $script:dhcpDnsRows = @($out | Where-Object { $_.Ampel })
+        if (-not $script:dhcpDnsRows) { [System.Windows.MessageBox]::Show('Keinen DHCP-Server auf den Servern der Domäne gefunden.', 'DHCP-Server und DNS') | Out-Null; return }
+        Show-ActionGrid 'DHCP-Server: Anmeldedaten für das DNS' { @($script:dhcpDnsRows) } @('@Ampel=Status', 'Computer', 'Pruefung=Prüfung', 'Details') @(
+            @{ Label = 'Dienstkonto einrichten …'; Icon = 0xE77B; NeedSel = $true; Act = { param($s) Start-DhcpDnsSwitch ([string]@($s)[0].Computer) $false } }
+            @{ Label = 'Umstellung zurücknehmen …'; Icon = 0xE7A7; NeedSel = $true; Act = { param($s) Start-DhcpDnsSwitch ([string]@($s)[0].Computer) $true } }
+            @{ Label = 'Neu prüfen'; Icon = 0xE72C; NoMenu = $true; Act = { param($s) Start-DhcpDnsCheck } }
+        ) 'Trägt der DHCP-Server Namen mit einem Konto im DNS ein, dessen Kennwort nicht mehr stimmt, zählt Windows laufend Fehlanmeldungen, das Konto wird gesperrt und Namen im DNS veralten. „Dienstkonto einrichten“ legt ein eigenes einfaches Konto an.' $exposureDetail }
+}
+function Start-DhcpDnsSwitch([string]$Pc, [bool]$Undo) {
+    if (@($script:dhcpDnsRows | Where-Object { $_.Computer -eq $Pc -and $_.Id -eq 'D99' })) { [System.Windows.MessageBox]::Show("$Pc war nicht erreichbar.", 'DHCP-Server und DNS') | Out-Null; return }
+    $msg = if ($Undo) { "${Pc}: Anmeldedaten im DHCP-Server, Rechte und Konto svc-dhcp-dns entfernen?`n`nDer DHCP-Server trägt Namen danach mit dem Computerkonto des Servers ein. Das frühere Konto wird nicht wieder eingetragen, sein Kennwort ist nicht bekannt." }
+           else { "${Pc}: eigenes Konto für das DNS einrichten?`n`n- Neues Konto svc-dhcp-dns, nur Domänen-Benutzer. Das Kennwort wird ausgewürfelt, nie angezeigt und nirgends gespeichert.`n- Der DHCP-Server (und ein Ausfallpartner) trägt Namen im DNS künftig damit ein.`n- Das Konto bekommt Rechte an den dynamischen DNS-Einträgen des bisherigen Kontos.`n`nAdressen und Geräte bleiben unberührt. Das bisherige Kennwort lässt sich nicht auslesen, der Rückweg entfernt die Anmeldedaten ganz." }
+    if ([System.Windows.MessageBox]::Show($msg, 'DHCP-Server und DNS', 'YesNo', 'Warning', 'No') -ne 'Yes') { return }
+    $p = @{ ComputerName = $Pc; Confirm = $false }; if ($Undo) { $p.Undo = $true }
+    Start-Detached -Command 'Set-DUDhcpDnsAccount' -Params $p -Label "DHCP-Server ${Pc}: $(if ($Undo) { 'nehme das Dienstkonto zurück' } else { 'richte das Dienstkonto ein' }) (dauert gut eine Minute) …" -OnDone { param($out)
+        $r = @($out | Where-Object { $_.Ergebnis })[0]
+        if ($r) { [System.Windows.MessageBox]::Show("$($r.Computer): $($r.Ergebnis)`n`n$($r.Verlauf)", 'DHCP-Server und DNS', 'OK', $(if ($r.Ok) { 'Information' } else { 'Error' })) | Out-Null } }
+}
+$ui.MnuIntrusion.Add_Click({ try { Start-IntrusionCheck } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+$ui.MnuDhcpDns.Add_Click({ try { Start-DhcpDnsCheck } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuLogAnalysis.Add_Click({ try { Start-LogAnalysis } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuLogLast.Add_Click({ try { $script:logRows = @(Get-DULogAnalysis -Cached -ConfigPath $ui.TxtConfig.Text); Show-LogGrid } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuLogSearch.Add_Click({ try { Start-LogSearch } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
@@ -5053,7 +5094,7 @@ $subIcons = @{
     BtnRGpo = 0xE8D7; BtnRRemote = 0xE703; BtnRLocal = 0xE7F4; MnuMgmtIP = 0xE774
     MnuCacheInit = 0xE710; MnuCacheStatus = 0xEDA2; MnuCacheOpen = 0xE838
     MnuKev = 0xE72C; MnuVulnInfo = 0xE946; MnuGmsa = 0xE77B; MnuSign = 0xE8D7; MnuHttps = 0xE72E
-    MnuReadme = 0xE897; MnuAbout = 0xE946; MnuSelfUpdate = 0xE895; MnuSelfUpdateUndo = 0xE7A7; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuApprovals = 0xE8FB; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuLogAnalysis = 0xE9D9; MnuLogLast = 0xE81C; MnuLogSearch = 0xE721; MnuLogReport = 0xE8A5; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E; MnuClientCheck = 0xE9D9; MnuClientCheckLast = 0xE81C; MnuWorkerGpo = 0xE7C3
+    MnuIntrusion = 0xE7BA; MnuDhcpDns = 0xE968; MnuReadme = 0xE897; MnuAbout = 0xE946; MnuSelfUpdate = 0xE895; MnuSelfUpdateUndo = 0xE7A7; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuApprovals = 0xE8FB; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuLogAnalysis = 0xE9D9; MnuLogLast = 0xE81C; MnuLogSearch = 0xE721; MnuLogReport = 0xE8A5; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E; MnuClientCheck = 0xE9D9; MnuClientCheckLast = 0xE81C; MnuWorkerGpo = 0xE7C3
 }
 try {
     foreach ($top in @($ui.MainMenu.Items)) {
@@ -5309,7 +5350,7 @@ function Set-LokalMode {
             'MnuUsers', 'MnuGroups', 'MnuInactive', 'MnuHomeShare', 'MnuRedirect',
             'MnuGpo', 'MnuPwd', 'MnuDrives', 'MnuPrinterMaps', 'MnuGpoBaseline', 'MnuPolicyReport', 'MnuGpoBackups',
             'MnuPrinters', 'MnuPrinterReport', 'MnuPrnHealth', 'MnuPrnHealthLast', 'MnuPrnHealthReport',
-            'GrpAd', 'MnuShares', 'MnuSecMonthly', 'MnuSecSchedule', 'MnuResetCache',
+            'GrpAd', 'MnuDhcpDns', 'MnuShares', 'MnuSecMonthly', 'MnuSecSchedule', 'MnuResetCache',
             'TabAuto', 'TabDomain', 'PnlOU', 'ChkWol', 'ChkCache', 'ChkRebootSrv'
     foreach ($n in $hide) { if ($ui[$n]) { $ui[$n].Visibility = 'Collapsed' } }
     foreach ($n in 'MnuLUsers', 'MnuLPwd', 'MnuLBaseline', 'MnuLPrinters', 'MnuWuHealth', 'MnuLSchedule', 'ChkDrivers') { if ($ui[$n]) { $ui[$n].Visibility = 'Visible' } }
