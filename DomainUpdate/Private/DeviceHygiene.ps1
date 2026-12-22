@@ -73,6 +73,7 @@ $script:DeviceHealthBlock = {
     $ErrorActionPreference = 'SilentlyContinue'
     $r = [ordered]@{ Name = $env:COMPUTERNAME; Errors = @() }
     $rv = { param($p, $n) try { (Get-ItemProperty -Path $p -Name $n -ErrorAction Stop).$n } catch { $null } }
+    #<AV-ERKENNUNG>#
     $since = (Get-Date).AddDays(-$Days)
     $ev = { param($log, $ids, $max) if (-not $max) { $max = 500 }
         try { @(Get-WinEvent -FilterHashtable @{ LogName = $log; Id = $ids; StartTime = $since } -MaxEvents $max -ErrorAction Stop) } catch { @() } }
@@ -107,11 +108,10 @@ $script:DeviceHealthBlock = {
     $r.TempMB = [math]::Round($tot / 1MB); $r.TempOldMB = [math]::Round($old / 1MB); $r.TempDirs = $dirs
 
     # Virenschutz
-    $r.Defender = $null
+    $r.Defender = $null; $mp = $null
     try { $mp = Get-MpComputerStatus -ErrorAction Stop
           $r.Defender = [ordered]@{ AV = [bool]$mp.AntivirusEnabled; RT = [bool]$mp.RealTimeProtectionEnabled; SigAge = [int]$mp.AntivirusSignatureAge; Tamper = [bool]$mp.IsTamperProtected; Mode = [string]$mp.AMRunningMode; SigVersion = [string]$mp.AntivirusSignatureVersion } } catch { }
-    $r.AvProducts = @()
-    if ($r.ProductType -eq 1) { $r.AvProducts = @(Get-CimInstance -Namespace root\SecurityCenter2 -ClassName AntiVirusProduct | ForEach-Object { [string]$_.displayName }) }
+    $r.AvProducts = @(& $avScan $mp)
 
     # Firewall, BitLocker, Secure Boot, TPM, VBS
     $r.FirewallOff = @(Get-NetFirewallProfile | Where-Object { -not $_.Enabled } | ForEach-Object { [string]$_.Name })
@@ -205,7 +205,7 @@ function Get-DUDeviceHealthData {
     # Rohdaten aller Geräte per WinRM (parallel); nicht erreichbare Geräte mit Fehlertext
     param([Parameter(Mandatory)][string[]]$ComputerName, [hashtable]$Settings, [pscredential]$Credential)
     if (-not $Settings) { $Settings = Get-DUDeviceHealthSettings $null }
-    $out = @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:DeviceHealthBlock -ArgumentList @([int]$Settings.Days, [int]$Settings.TempDays) -Credential $Credential)
+    $out = @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock (Add-DUAvDetection $script:DeviceHealthBlock) -ArgumentList @([int]$Settings.Days, [int]$Settings.TempDays) -Credential $Credential)
     foreach ($o in $out) {
         if ($o.Ok -and $o.Data) { $d = $o.Data; $d | Add-Member -NotePropertyName Target -NotePropertyValue $o.ComputerName -Force; $d | Add-Member -NotePropertyName Error -NotePropertyValue $null -Force; $d }
         else { [pscustomobject]@{ Name = (([string]$o.ComputerName) -split '\.')[0].ToUpper(); Target = $o.ComputerName; Error = [string]$o.Error } }
@@ -277,8 +277,8 @@ function Get-DUDeviceHealthFindings {
             $sa = [int]$df.SigAge; $bad = (-not $df.RT) -or $sa -gt [int]$Settings.SigAgeDays
             $txt = "Echtzeitschutz $(if ($df.RT) { 'an' } else { 'AUS' }), Signaturen $sa Tag(e) alt, Manipulationsschutz $(if ($df.Tamper) { 'an' } else { 'aus' }), Modus $($df.Mode)"
             & $F 'G05' 'Schutz' 'Microsoft Defender' $(if (-not $df.RT) { 'Rot' } elseif ($bad) { 'Gelb' } else { 'Grün' }) $txt $(if (-not $df.RT) { 'Echtzeitschutz einschalten (bzw. per GPO-Vorlage Defender).' } elseif ($bad) { 'Signaturen aktualisieren.' } else { 'In Ordnung.' }) $(if ($sa -gt [int]$Settings.SigAgeDays) { 'SigUpdate' } else { '' })
-        } elseif (@($d.AvProducts | Where-Object { $_ -notmatch 'Defender' })) { & $F 'G05' 'Schutz' 'Virenschutz' 'Info' "Fremdprodukt: $(@($d.AvProducts) -join ', ')" 'Virenschutz eines anderen Herstellers aktiv - Aktualität dort prüfen.' '' }
-        else { & $F 'G05' 'Schutz' 'Virenschutz' 'Rot' 'kein aktiver Virenschutz gefunden' 'Microsoft Defender einschalten bzw. Virenschutz installieren.' '' }
+        } elseif (@(Get-DUForeignAv $d.AvProducts)) { & $F 'G05' 'Schutz' 'Virenschutz' 'Info' "Fremdprodukt: $(@(Get-DUForeignAv $d.AvProducts) -join ', ')" 'Virenschutz eines anderen Herstellers aktiv - Aktualität dort prüfen.' '' }
+        else { & $F 'G05' 'Schutz' 'Virenschutz' 'Rot' "kein aktiver Virenschutz gefunden$(if (@($d.AvProducts)) { " (erkannt: $(@($d.AvProducts) -join ', '))" })" 'Microsoft Defender einschalten bzw. Virenschutz installieren.' '' }
         $fo = @($d.FirewallOff)
         & $F 'G06' 'Schutz' 'Windows-Firewall' $(if ($fo) { 'Rot' } else { 'Grün' }) $(if ($fo) { "AUS für: $($fo -join ', ')" } else { 'alle Profile an' }) $(if ($fo) { 'Firewall in allen Profilen einschalten; Ausnahmen über Regeln statt Abschalten.' } else { 'In Ordnung.' }) $(if ($fo) { 'FirewallOn' } else { '' })
         if ($isClient) { & $F 'G07' 'Schutz' 'BitLocker Systemlaufwerk' $(if ($d.BitLocker -eq 'an') { 'Grün' } else { 'Gelb' }) $d.BitLocker $(if ($d.BitLocker -eq 'an') { 'In Ordnung.' } else { 'Arbeitsstationen (vor allem Notebooks) verschlüsseln; Wiederherstellungsschlüssel im AD sichern.' }) '' }

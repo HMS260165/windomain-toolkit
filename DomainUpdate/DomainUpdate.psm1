@@ -3449,6 +3449,7 @@ $script:SystemInfoBlock = {
     $has = { param($c) [bool](Get-Command $c -ErrorAction SilentlyContinue) }
     $sec = { param([string]$Name, [scriptblock]$Body) try { & $Body } catch { $warn.Add("${Name}: $($_.Exception.Message)") } }
     $g = { param($c, $f, $ns) $p = @{ ClassName = $c; ErrorAction = 'SilentlyContinue' }; if ($f) { $p.Filter = $f }; if ($ns) { $p.Namespace = $ns }; try { Get-CimInstance @p } catch { } }
+    #<AV-ERKENNUNG>#
     $o.Collected    = (Get-Date).ToString('s')
     $o.ComputerName = $env:COMPUTERNAME
     $os = & $g Win32_OperatingSystem; $cs = & $g Win32_ComputerSystem; $bios = & $g Win32_BIOS
@@ -3560,9 +3561,9 @@ $script:SystemInfoBlock = {
         $o.RebootPending = ($pend -join ', ')
     }
     & $sec 'Virenschutz' {
-        $o.Defender = 'n/v'
+        $o.Defender = 'n/v'; $mp = $null
         if (& $has 'Get-MpComputerStatus') { try { $mp = Get-MpComputerStatus -ErrorAction Stop; $o.Defender = "Echtzeit: $($mp.RealTimeProtectionEnabled), Signaturen $(([datetime]$mp.AntivirusSignatureLastUpdated).ToString('yyyy-MM-dd')) ($($mp.AntivirusSignatureAge) Tage)" } catch { } }
-        $o.Antivirus = @(& $g AntiVirusProduct $null 'root\SecurityCenter2' | ForEach-Object { $_.displayName })   # nur Clients
+        $o.Antivirus = @(& $avScan $mp)
         $o.Battery = @(& $g Win32_Battery | ForEach-Object { "$($_.Name) $($_.EstimatedChargeRemaining) %" })
     }
     & $sec 'Sicherheit' {
@@ -3593,10 +3594,15 @@ $script:SystemInfoBlock = {
             if ($grp) { $adm = @(& $g Win32_GroupUser | Where-Object { $_.GroupComponent.Name -eq $grp.Name -and $_.GroupComponent.Domain -eq $grp.Domain } | ForEach-Object { "$($_.PartComponent.Domain)\$($_.PartComponent.Name)" }) }
         }
         $s.LocalAdmins = ($adm -join ', '); $s.LocalAdminCount = $adm.Count
-        # lokale Konten: aktiv + Kennwort läuft nie ab
-        $s.PwdNeverExpires = (@(& $g Win32_UserAccount 'LocalAccount=True' | Where-Object { -not $_.Disabled -and -not $_.PasswordExpires } | ForEach-Object Name) -join ', ')
-        $s.GuestEnabled = [bool](@(& $g Win32_UserAccount 'LocalAccount=True' | Where-Object { $_.SID -match '-501$' -and -not $_.Disabled }).Count)
-        $s.Smb1 = try { [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' -ErrorAction Stop).SMB1 } catch { '' }
+        # lokale Konten: aktiv + Kennwort läuft nie ab (Domänencontroller haben keine)
+        $acc = @(& $g Win32_UserAccount 'LocalAccount=True' | Where-Object { $_ })
+        $s.IsDC = [bool]([int]$cs.DomainRole -ge 4); $s.LocalAccounts = $acc.Count
+        $s.PwdNeverExpires = (@($acc | Where-Object { -not $_.Disabled -and -not $_.PasswordExpires } | ForEach-Object Name) -join ', ')
+        $s.GuestEnabled = [bool](@($acc | Where-Object { $_.SID -match '-501$' -and -not $_.Disabled }).Count)
+        # SMBv1-Server: der Registrierungswert fehlt im Normalfall, dann gilt die Vorgabe der Windows-Version -> wirksame Einstellung abfragen
+        $s.Smb1 = ''
+        if (& $has 'Get-SmbServerConfiguration') { try { $sm = (Get-SmbServerConfiguration -ErrorAction Stop).EnableSMB1Protocol; if ($null -ne $sm) { $s.Smb1 = [string][int][bool]$sm } } catch { } }
+        if (-not $s.Smb1) { $s.Smb1 = try { [string](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters' -ErrorAction Stop).SMB1 } catch { '' } }
         $s.RdpEnabled = [bool]((Get-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -ErrorAction SilentlyContinue).fDenyTSConnections -eq 0)
         $s.UacEnabled = [bool]((Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -ErrorAction SilentlyContinue).EnableLUA -ne 0)
         $s.LapsInstalled = [bool]((Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\LAPS') -or (Test-Path "$env:ProgramFiles\LAPS\CSE\AdmPwd.dll") -or (Get-Command Get-LapsADPassword -ErrorAction SilentlyContinue))
@@ -3689,7 +3695,7 @@ function Get-DUSystemInfo {
         }
         return
     }
-    foreach ($r in Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:SystemInfoBlock -ArgumentList $cfg.Execution.WorkDir, ([bool]$NoSoftware), ([int]$EventDays) -Credential $Credential) {
+    foreach ($r in Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock (Add-DUAvDetection $script:SystemInfoBlock) -ArgumentList $cfg.Execution.WorkDir, ([bool]$NoSoftware), ([int]$EventDays) -Credential $Credential) {
         $key = ($r.ComputerName -split '\.')[0].ToUpper()
         $f = Join-Path $dir "$key.json"
         if (-not $r.Ok) {
@@ -3753,7 +3759,7 @@ table{font-size:10px;page-break-inside:auto}tr{page-break-inside:avoid}th,.bar i
             'Letzter Start' = "$($o.LastBoot -replace 'T', ' ') (Laufzeit $($o.UptimeHours) h)"; 'Neustart ausstehend' = $(if ($o.RebootPending) { $o.RebootPending } else { 'nein' })
             'Letztes Update' = $o.LastUpdate; 'Letzter Hotfix' = $o.LastHotfix; 'Letzter DomainUpdate-Lauf' = ($o.LastDomainUpdate -replace 'T', ' ')
             'Angemeldet' = (@($o.Users) -join ', '); 'CPU' = $cpu; 'RAM' = "$($o.RamGB) GB (frei $($o.RamFreeGB) GB), $(@($o.RamModules).Count) von $($o.RamSlots) Steckplätzen belegt"
-            'Grafik' = (@($o.Gpu) -join '; '); 'Monitore' = (@($o.Monitors) -join '; '); 'Defender' = $o.Defender; 'Virenschutz' = (@($o.Antivirus) -join ', ') }
+            'Grafik' = (@($o.Gpu) -join '; '); 'Monitore' = (@($o.Monitors) -join '; '); 'Defender' = $o.Defender; 'Virenschutz' = (Get-DUSecurityText $o).Virenschutz }
         [void]$sb.Append("<h2>$(& $enc $o.ComputerName)</h2><table class=`"kv`">")
         foreach ($k in $kv.Keys) { [void]$sb.Append("<tr><td>$(& $enc $k)</td><td>$(& $enc $kv[$k])</td></tr>") }
         [void]$sb.Append('</table><h3>Laufwerke</h3><table><tr><th>LW</th><th>Name</th><th>Größe GB</th><th>Frei GB</th><th>Belegt</th><th>BitLocker</th></tr>')
@@ -4107,6 +4113,7 @@ function Install-DURsatTools {
 }
 
 . (Join-Path $PSScriptRoot 'Private\DomainDoc.ps1')
+. (Join-Path $PSScriptRoot 'Private\AvDetect.ps1')
 . (Join-Path $PSScriptRoot 'Private\Extras.ps1')
 . (Join-Path $PSScriptRoot 'Private\Policy.ps1')
 . (Join-Path $PSScriptRoot 'Private\Users.ps1')
