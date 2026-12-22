@@ -1,6 +1,6 @@
 ﻿@{
     RootModule        = 'DomainUpdate.psm1'
-    ModuleVersion     = '5.8.0'
+    ModuleVersion     = '5.8.1'
     GUID              = '3f6c2a9e-8d41-4b7a-9c1e-5a2d7e0b4f13'
     Author            = 'Sachverständigenbüro Schulte'
     CompanyName       = 'Sachverständigenbüro Schulte'

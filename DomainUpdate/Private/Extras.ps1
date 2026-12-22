@@ -356,7 +356,7 @@ function Get-DUTeamViewerId {
     .EXAMPLE   Get-DUTeamViewerId -ComputerName PC02
     #>
     [CmdletBinding()] param([Parameter(Mandatory)][string[]]$ComputerName, [string]$ConfigPath, [hashtable]$Config)
-    $cfg = Get-DUConfigOrDefault $Config $ConfigPath
+    $null = Get-DUConfigOrDefault $Config $ConfigPath   # setzt u. a. den WinRM-Port
     $block = {
         $id = $null; $ver = ''
         foreach ($k in 'HKLM:\SOFTWARE\TeamViewer', 'HKLM:\SOFTWARE\WOW6432Node\TeamViewer') {
@@ -366,7 +366,7 @@ function Get-DUTeamViewerId {
         $svc = Get-Service -Name TeamViewer -ErrorAction SilentlyContinue
         [pscustomobject]@{ Id = $id; Version = $ver; Service = $(if ($svc) { [string]$svc.Status } else { '' }) }
     }
-    foreach ($r in @(Invoke-DUOnTargets -Targets $ComputerName -ScriptBlock $block -Config $cfg)) {
+    foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $block)) {
         [pscustomobject]@{ ComputerName = $r.ComputerName; TeamViewerId = $(if ($r.Ok) { $r.Data.Id } else { $null }); Version = $(if ($r.Ok) { $r.Data.Version } else { '' }); Service = $(if ($r.Ok) { $r.Data.Service } else { '' }); Error = $r.Error }
     }
 }
