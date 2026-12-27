@@ -596,6 +596,14 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.9.1: keine Fehlalarme mehr durch eigene PowerShell-Skripte
+
+- **Verdächtige PowerShell-Skripte (L23):** Windows markiert schon einzelne Wörter wie `Properties` als verdächtig und protokollierte darum auch die Prüfungen dieses Toolkits, bei der Loganalyse sogar einmal je gelesenem Ereignis. Das ist abgestellt.
+- **Eigene Skripte** zählen nicht mehr als Fund. Entscheidend ist allein die Prüfsumme über den vollständigen Text, nie Name, Pfad, Kommentar oder Konto. Ein einziges geändertes Zeichen macht ein Skript fremd. Auch Skripte früherer Versionen (Toolkit ab 5.7.0, Plus ab 0.38.0) werden erkannt.
+- **Skripte von Windows selbst:** Beim Laden von Modulen wie `SmbShare` oder `NetSecurity` erzeugt PowerShell markierte Skripte. Die Loganalyse vergleicht sie auf dem Computer mit den signierten Windows-Modulen.
+- Beides bleibt als Hinweis sichtbar: Zeile **L89** (Toolkit) und **L88** (Windows). *Ereignisse anzeigen* listet bei L23 nur noch fremde Skripte, je Skript eine Zeile mit Anzahl und Datei. Gelesen werden bis zu 5000 statt 500 Ereignisse.
+- Aufgaben-Skripte von anderen Programmen werden weiter gemeldet und müssen geprüft werden.
+
 ## Neu in v5.9.0: Angriffe aus dem Internet und DHCP-Anmeldedaten erkennen
 
 - **Angriffsprüfung:** Hat sich jemand von einer öffentlichen Adresse angemeldet oder es versucht (Anmeldungen, Remotedesktop)? Welche Konten, Administratoren, Dienste, Aufgaben und Programme sind neu? Welche Dienste sind von außen erreichbar, z. B. durch eine Portweiterleitung? Nur lesen. „Nichts gefunden“ gilt nur, soweit das Sicherheitsprotokoll zurückreicht, das Ergebnis nennt den Zeitpunkt.

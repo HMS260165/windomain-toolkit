@@ -4401,7 +4401,7 @@ function Show-LogGrid {
         @{ Label = 'Anleitung öffnen'; Icon = 0xE897; NeedSel = $true; When = { param($s) [bool]@($s)[0].Doku }; Act = { param($s) Start-Process @($s)[0].Doku } }
         @{ Label = 'Bericht (HTML/CSV)'; Icon = 0xE8A5; NoMenu = $true; Act = { param($s) Start-LogReport } }
         @{ Label = 'Neu prüfen'; Icon = 0xE72C; NoMenu = $true; Act = { param($s) Start-LogAnalysis } }
-    ) 'Nur lesen. Je Computer eine Zusammenfassung, darunter jede Regel mit Treffern (Rot/Gelb ab den Schwellen in LogAnalysis.Thresholds, Info = nur zur Kenntnis), häufige Fehler ohne eigene Regel (L99), zu kleine Protokolle (L90), Angriffe aus dem Internet (E..) und DHCP-Server (D..). "Ereignisse anzeigen" listet die Ereignisse hinter einer Zeile.' { param($r)
+    ) 'Nur lesen. Je Computer eine Zusammenfassung, darunter jede Regel mit Treffern (Rot/Gelb ab den Schwellen in LogAnalysis.Thresholds, Info = nur zur Kenntnis), PowerShell-Skripte des Toolkits (L89) und von Windows (L88), häufige Fehler ohne eigene Regel (L99), zu kleine Protokolle (L90), Angriffe aus dem Internet (E..) und DHCP-Server (D..). "Ereignisse anzeigen" listet die Ereignisse hinter einer Zeile.' { param($r)
         "$($r.Computer) - $($r.Pruefung) ($($r.Ampel), $($r.Id))`nAnzahl: $($r.Anzahl)  Zeitraum: $($r.Zeitraum)$(if ($r.Details) { "`nDetails: $($r.Details)" })$(if ($r.Beispiel) { "`nBeispiel: $($r.Beispiel)" })$(if ($r.Empfehlung) { "`nEmpfehlung: $($r.Empfehlung)" })$(if ($r.Doku) { "`nLink: $($r.Doku)" })" }
 }
 function Start-LogSearchRun([hashtable]$P, [string]$What) {
