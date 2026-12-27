@@ -4367,7 +4367,7 @@ function Show-BackupGrid {
     Show-ActionGrid 'Datensicherung der Server' { @($script:bkRows) } @('@Ampel=Status', 'Computer', 'Pruefung=Prüfung', 'Wert=Ergebnis') @(
         @{ Label = 'Anleitung öffnen'; Icon = 0xE897; NeedSel = $true; Default = $true; When = { param($s) [bool]@($s)[0].Doku }; Act = { param($s) Start-Process @($s)[0].Doku } }
         @{ Label = 'Neu prüfen'; Icon = 0xE72C; NoMenu = $true; Act = { param($s) Start-BackupCheck } }
-    ) 'Nur lesen. Rot = letzte erfolgreiche Sicherung älter als 26 Stunden, letzter Lauf fehlgeschlagen oder keine Sicherung erkannt. Schattenkopien (Vorgängerversionen) sind hilfreich, ersetzen aber keine Sicherung. Andere Sicherungsprogramme werden erkannt, ihr Ergebnis bitte in deren Konsole prüfen. Tipp: Wiederherstellung regelmäßig testen.' { param($r)
+    ) 'Nur lesen. Rot = letzte erfolgreiche Sicherung älter als 26 Stunden, letzter Lauf fehlgeschlagen oder keine Sicherung erkannt. Virtuelle Server ohne eigene Sicherung werden über ihren Hyper-V-Host bewertet (Zeile "Sicherung über den Host"); Info heißt: Der Host sichert, ob dieser Server enthalten ist, bitte dort einmal nachsehen. Schattenkopien (Vorgängerversionen) sind hilfreich, ersetzen aber keine Sicherung. Andere Sicherungsprogramme werden erkannt, ihr Ergebnis bitte in deren Konsole prüfen. Tipp: Wiederherstellung regelmäßig testen.' { param($r)
         "$($r.Computer) - $($r.Pruefung) ($($r.Ampel))`nErgebnis: $($r.Wert)$(if ($r.Empfehlung) { "`nEmpfehlung: $($r.Empfehlung)" })$(if ($r.Doku) { "`nLink: $($r.Doku)" })" }
 }
 function Start-MonReport {

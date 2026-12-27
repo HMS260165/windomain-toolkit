@@ -596,6 +596,13 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.9.2: Sicherung virtueller Server über den Host
+
+- Die **Prüfung der Datensicherung** meldete virtuelle Server rot, wenn sie nur über ihren Host gesichert werden, weil sie allein im Server selbst nach einer Sicherung suchte. Ein Hyper-V-Server kennt den Namen seines Hosts; ohne eigene Sicherung zählt jetzt die Sicherung dort (ActiveImage Protector, Veeam, Windows Server-Sicherung), Zeile „Sicherung über den Host“.
+- **Rot** bleibt es, wenn die Sicherung des Hosts fehlt, fehlgeschlagen oder zu alt ist. **Gelb**, wenn der Host nicht geprüft werden kann (nicht in der Domäne, nicht per WinRM erreichbar). **Grün**, wenn ein Ereignis von ActiveImage Protector den Server beim Namen nennt. **Info**, wenn der Host erfolgreich sichert, das Protokoll die enthaltenen Server aber nicht nennt: einmal in der Sicherungskonsole nachsehen.
+- VMware und andere: Der Host ist aus dem Server heraus nicht erkennbar. Den Windows-Computer mit der Sicherungssoftware in der Konfiguration unter `Monitoring.BackupHost` eintragen.
+- ActiveImage Protector schreibt Ergebnisse nur ins Windows-Ereignisprotokoll, wenn das in seinen Einstellungen eingeschaltet ist. Sonst steht der Host auf Gelb.
+
 ## Neu in v5.9.1: keine Fehlalarme mehr durch eigene PowerShell-Skripte
 
 - **Verdächtige PowerShell-Skripte (L23):** Windows markiert schon einzelne Wörter wie `Properties` als verdächtig und protokollierte darum auch die Prüfungen dieses Toolkits, bei der Loganalyse sogar einmal je gelesenem Ereignis. Das ist abgestellt.

@@ -17,7 +17,7 @@ $script:DUMonDocs = @{
 }
 
 function Get-DUMonitorSettings([hashtable]$Config) {
-    $s = @{ CertWarnDays = 30; CertInfoDays = 60; Urls = @(); BackupMaxHours = 26; ShadowMaxHours = 48; RunDays = 30 }
+    $s = @{ CertWarnDays = 30; CertInfoDays = 60; Urls = @(); BackupMaxHours = 26; BackupHost = ''; ShadowMaxHours = 48; RunDays = 30 }
     if ($Config -and $Config.Monitoring) { foreach ($k in @($Config.Monitoring.Keys)) { $s[$k] = $Config.Monitoring[$k] } }
     $s
 }
@@ -213,7 +213,17 @@ function Get-DUCertificateHealth {
 
 # ------------------------------ Datensicherung ------------------------------
 $script:BackupBlock = {
-    $o = [ordered]@{ Name = $env:COMPUTERNAME; Wsb = $null; Veeam = @(); VeeamSvc = @(); Shadows = @(); Other = @(); Wbadmin = ''; FileHistory = @(); ClientBackup = $null; OneDrive = @(); Aip = $null }
+    $o = [ordered]@{ Name = $env:COMPUTERNAME; Wsb = $null; Veeam = @(); VeeamSvc = @(); Shadows = @(); Other = @(); Wbadmin = ''; FileHistory = @(); ClientBackup = $null; OneDrive = @(); Aip = $null; Vm = $null }
+    # Virtuelle Maschine (ab v5.9.2): Hyper-V trägt den Namen des Hosts in die Registry der VM ein (Datenaustausch), VMware u. a. nicht
+    try {
+        $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop; $mm = "$($cs.Manufacturer) $($cs.Model)"
+        $hv = if ($mm -match '(?i)Microsoft.*Virtual Machine') { 'Hyper-V' } elseif ($mm -match '(?i)VMware') { 'VMware' } elseif ($mm -match '(?i)QEMU|KVM|Xen|VirtualBox|Nutanix|Virtual Machine') { 'Virtualisierung' } else { '' }
+        if ($hv) {
+            $gp = $null; if ($hv -eq 'Hyper-V') { $gp = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Virtual Machine\Guest\Parameters' -ErrorAction SilentlyContinue }
+            $hn = ''; $vn = ''; if ($gp) { $hn = [string]$gp.PhysicalHostNameFullyQualified; if (-not $hn) { $hn = [string]$gp.PhysicalHostName }; $vn = [string]$gp.VirtualMachineName }
+            $o.Vm = [pscustomobject]@{ Type = $hv; HostName = $hn; VmName = $vn }
+        }
+    } catch { }
     try {
         if (Get-Command Get-WBSummary -ErrorAction SilentlyContinue) {
             $s = Get-WBSummary -ErrorAction Stop
@@ -272,8 +282,8 @@ $script:BackupBlock = {
                 elseif ([int]$e.Level -eq 3 -or $m -match '(?i)\bwarning\b|warnung') { $res = 'Warning' }
                 elseif ($m -match '(?i)succe|complet|erfolgreich|abgeschlossen|finished') { $res = 'Success' }
                 if (-not $res -or $m -notmatch '(?i)backup|sicherung|task|aufgabe|image') { continue }   # nur Aufgaben-/Sicherungsereignisse
-                $aip.Events += [pscustomobject]@{ Time = $e.TimeCreated; Result = $res; Id = [int]$e.Id; Text = $m.Substring(0, [math]::Min(200, $m.Length)) }
-                if ($aip.Events.Count -ge 20) { break }
+                $aip.Events += [pscustomobject]@{ Time = $e.TimeCreated; Result = $res; Id = [int]$e.Id; Text = $m.Substring(0, [math]::Min(600, $m.Length)) }   # Text nennt ggf. die gesicherte VM
+                if ($aip.Events.Count -ge 200) { break }
             }
             $o.Aip = [pscustomobject]$aip
         }
@@ -289,14 +299,57 @@ $script:BackupBlock = {
     } catch { }
     [pscustomobject]$o
 }
+function Get-DUBackupHostName([object]$Entry, [hashtable]$Settings) {
+    # Von wo aus wird diese VM gesichert? Eintrag Monitoring.BackupHost hat Vorrang vor dem Hyper-V-Host, den die VM selbst kennt.
+    if (-not $Entry -or -not $Entry.PSObject.Properties['Vm'] -or -not $Entry.Vm) { return '' }
+    $n = ([string]$Settings.BackupHost).Trim(); if (-not $n) { $n = ([string]$Entry.Vm.HostName).Trim() }
+    if ($n -notmatch '^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$') { return '' }
+    if (($n -split '\.')[0] -eq [string]$Entry.Name) { return '' }
+    $n
+}
+function Get-DUHostBackupFinding {
+    <# Sicherung einer VM über ihren Host (testbar). Grün nur, wenn ein Sicherungsereignis die VM nennt; sonst Info, weil der Host zwar sichert, die Auswahl der VMs aber nicht lesbar ist. #>
+    param([object]$Entry, [string]$HostName, [object]$HostData, [hashtable]$Settings, [datetime]$Now)
+    $hs = ($HostName -split '\.')[0].ToUpper(); $max = [int]$Settings.BackupMaxHours
+    $R = { param($amp, $val, $rec, $doc) [pscustomobject]@{ Computer = ([string]$Entry.Name).ToUpper(); Id = 'B10'; Pruefung = 'Sicherung über den Host'; Ampel = $amp; Wert = [string]$val; Empfehlung = [string]$rec; Doku = [string]$doc } }
+    if (-not $HostData -or $HostData.Error) {
+        $why = if ($HostData) { [string]$HostData.Error } else { 'keine Daten' }
+        return & $R 'Gelb' "In der VM läuft keine Sicherung. Host $hs konnte nicht geprüft werden: $why" "Auf $hs prüfen, ob die Sicherung läuft und diese VM enthält. Damit das Toolkit es selbst prüft, muss $hs in der Domäne und per WinRM erreichbar sein." ''
+    }
+    # Nennt ein Ereignis die VM selbst, zählt nur dieses. Namen in Pfaden (\\SERVER\Freigabe) sind Sicherungsziele und kein Nachweis.
+    if ($HostData.PSObject.Properties['Aip'] -and $HostData.Aip) {
+        $names = @(@([string]$Entry.Name, [string]$Entry.Vm.VmName) | Where-Object { $_ } | Sort-Object -Unique | ForEach-Object { [regex]::Escape($_) })
+        $rx = '(?i)(?<![\w\\/-])(' + ($names -join '|') + ')(?![\w\\/-])'
+        $ev = @($HostData.Aip.Events | Where-Object { [string]$_.Text -match $rx } | Sort-Object Time -Descending)
+        if ($ev.Count) {
+            $ok = @($ev | Where-Object { $_.Result -in 'Success', 'Warning' })[0]
+            $h = if ($ok) { ($Now - [datetime]$ok.Time).TotalHours } else { 99999 }
+            $txt = "auf $hs, letztes Ereignis zu dieser VM $(([datetime]$ev[0].Time).ToString('dd.MM.yyyy HH:mm')): $($ev[0].Result)$(if ($ok) { ", letzte erfolgreiche $(([datetime]$ok.Time).ToString('dd.MM.yyyy HH:mm'))" })"
+            if ($ev[0].Result -eq 'Failed' -or $h -gt $max) { return & $R 'Rot' $txt "Sicherung dieser VM fehlgeschlagen oder älter als $max Stunden: Aufgabenprotokoll in der AIP-Konsole auf $hs prüfen." $script:DUMonDocs.Aip }
+            if ($ev[0].Result -eq 'Warning') { return & $R 'Gelb' $txt "Letzte Sicherung mit Warnung: Aufgabenprotokoll in der AIP-Konsole auf $hs prüfen." $script:DUMonDocs.Aip }
+            return & $R 'Grün' $txt '' $script:DUMonDocs.Aip
+        }
+    }
+    $rows = @(Get-DUBackupFindings -Data @($HostData) -Settings $Settings -Now $Now -NoHost)
+    $rank = @{ 'Grün' = 0; 'Gelb' = 1; 'Rot' = 2 }
+    $best = @($rows | Where-Object { $_.Id -in 'B01', 'B02', 'B09' } | Sort-Object { $rank[[string]$_.Ampel] })[0]
+    if (-not $best) { $best = @($rows | Where-Object Id -eq 'B03')[0] }
+    if (-not $best) { return & $R 'Rot' "Weder in der VM noch auf dem Host $hs wurde eine Sicherung gefunden" "Sicherung auf $hs oder in der VM einrichten. Sichert ein anderer Computer diese VM, dessen Namen in der Konfiguration unter Monitoring.BackupHost eintragen." $script:DUMonDocs.Wsb }
+    $txt = "auf $hs, $($best.Pruefung): $($best.Wert)"
+    if ($best.Id -eq 'B03') { return & $R 'Info' $txt "Ergebnis in der Konsole auf $hs prüfen, auch ob diese VM enthalten ist." '' }
+    if ($best.Ampel -ne 'Grün') { return & $R $best.Ampel $txt "Betrifft die Sicherung des Hosts $hs. $($best.Empfehlung)" $best.Doku }
+    & $R 'Info' $txt "Der Host sichert erfolgreich. Ob diese VM in der Sicherung enthalten ist, steht nicht im Protokoll: einmal in der Sicherungskonsole auf $hs nachsehen." $best.Doku
+}
 function Get-DUBackupFindings {
-    <# Bewertet die Sicherungsdaten (testbar). #>
-    param([object[]]$Data, [hashtable]$Settings, [datetime]$Now = (Get-Date))
+    <# Bewertet die Sicherungsdaten (testbar). -NoHost: nur eigene Sicherung, ohne Blick auf den Host einer VM. #>
+    param([object[]]$Data, [hashtable]$Settings, [datetime]$Now = (Get-Date), [switch]$NoHost)
     if (-not $Settings) { $Settings = Get-DUMonitorSettings $null }
     $max = [int]$Settings.BackupMaxHours
+    $byName = @{}; foreach ($x in @($Data)) { if ($x) { $byName[([string]$x.Name -split '\.')[0].ToUpper()] = $x } }
     foreach ($d in @($Data)) {
         $pc = ([string]$d.Name).ToUpper()
         $R = { param($id, $check, $amp, $val, $rec, $doc) [pscustomobject]@{ Computer = $pc; Id = $id; Pruefung = $check; Ampel = $amp; Wert = [string]$val; Empfehlung = [string]$rec; Doku = [string]$doc } }
+        if ($d.Error -and $d.PSObject.Properties['HostOnly']) { continue }   # steht schon bei den VMs
         if ($d.Error) { & $R 'B00' 'Erreichbarkeit' 'Gelb' $d.Error 'WinRM prüfen.' ''; continue }
         $found = $false
         if ($d.Wsb -and ($d.Wsb.LastSuccess -or $d.Wsb.LastTime)) {
@@ -359,15 +412,17 @@ function Get-DUBackupFindings {
             $amp = 'Grün'; $rec = ''; if ($h -gt [int]$Settings.ShadowMaxHours) { $amp = 'Gelb'; $rec = "Letzte Schattenkopie älter als $($Settings.ShadowMaxHours) Stunden: Zeitplan der Schattenkopien (Vorgängerversionen) prüfen." }
             & $R 'B04' "Schattenkopien $($sh.Volume)" $amp "$($sh.Count) Kopien, letzte $(try { ([datetime]$sh.Last).ToString('dd.MM.yyyy HH:mm') } catch { '?' })" $rec $script:DUMonDocs.Vss
         }
-        if (-not $found) {
+        $hn = if ($found -or $NoHost) { '' } else { Get-DUBackupHostName $d $Settings }
+        if ($hn) { Get-DUHostBackupFinding -Entry $d -HostName $hn -HostData $byName[($hn -split '\.')[0].ToUpper()] -Settings $Settings -Now $Now }
+        elseif (-not $found) {
             if (Test-DULokal) { & $R 'B05' 'Datensicherung erkannt' 'Rot' 'kein Dateiversionsverlauf, keine Windows-Sicherung, kein Veeam, kein ActiveImage Protector, keine bekannte Sicherungssoftware gefunden' 'Sicherung auf ein externes Laufwerk oder NAS einrichten (z. B. Dateiversionsverlauf oder Veeam Agent Free) und das Laufwerk danach trennen - Schattenkopien und OneDrive-Synchronisation ersetzen keine Sicherung.' $script:DUMonDocs.FileHistory }
-            else { & $R 'B05' 'Datensicherung erkannt' 'Rot' 'keine Windows Server-Sicherung, kein Veeam, kein ActiveImage Protector, keine bekannte Sicherungssoftware gefunden' 'Sicherung einrichten (z. B. Windows Server-Sicherung oder Veeam Agent) - Schattenkopien ersetzen keine Sicherung.' $script:DUMonDocs.Wsb }
+            else { & $R 'B05' 'Datensicherung erkannt' 'Rot' 'keine Windows Server-Sicherung, kein Veeam, kein ActiveImage Protector, keine bekannte Sicherungssoftware gefunden' $(if (-not $NoHost -and $d.PSObject.Properties['Vm'] -and $d.Vm) { "Virtuelle Maschine ($($d.Vm.Type)), der Host ist von hier nicht erkennbar. Wird sie von außen gesichert, den Computer mit der Sicherungssoftware in der Konfiguration unter Monitoring.BackupHost eintragen. Sonst Sicherung einrichten." } else { 'Sicherung einrichten (z. B. Windows Server-Sicherung oder Veeam Agent) - Schattenkopien ersetzen keine Sicherung.' }) $script:DUMonDocs.Wsb }
         }
     }
 }
 function Get-DUBackupHealth {
     <#
-    .SYNOPSIS  Prüfung der Datensicherung je Server: Windows Server-Sicherung (Get-WBSummary), Veeam (Ereignis 190), Actiphy ActiveImage Protector, andere Sicherungssoftware, Schattenkopien. Nur lesen.
+    .SYNOPSIS  Prüfung der Datensicherung je Server: Windows Server-Sicherung (Get-WBSummary), Veeam (Ereignis 190), Actiphy ActiveImage Protector, andere Sicherungssoftware, Schattenkopien. Virtuelle Maschinen ohne eigene Sicherung werden über ihren Host bewertet. Nur lesen.
     .EXAMPLE   Get-DUBackupHealth | Format-Table Ampel, Computer, Pruefung, Wert -AutoSize
     #>
     [CmdletBinding()] param([string[]]$ComputerName, [string]$ConfigPath, [hashtable]$Config, [pscredential]$Credential, [object[]]$Data)
@@ -380,6 +435,21 @@ function Get-DUBackupHealth {
         }
         Write-DULog "Datensicherung: $(@($ComputerName).Count) Server per WinRM …"
         $Data = @(foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:BackupBlock -Credential $Credential)) { if ($r.Ok) { $r.Data } else { [pscustomobject]@{ Name = ($r.ComputerName -split '\.')[0]; Error = [string]$r.Error } } })
+        # Hosts virtueller Maschinen, die noch nicht dabei sind (gezielte Prüfung einzelner Server). Nur Computer aus dem AD oder aus der eigenen
+        # Konfiguration: der Hostname stammt aus der VM und soll keine Anmeldung an beliebigen Adressen auslösen.
+        $have = @($Data | ForEach-Object { ([string]$_.Name -split '\.')[0] })
+        $more = @($Data | ForEach-Object { Get-DUBackupHostName $_ $set } | Where-Object { $_ -and ($_ -split '\.')[0] -notin $have } | Sort-Object { ($_ -split '\.')[0] } -Unique)
+        foreach ($hn in $more) {
+            $short = ($hn -split '\.')[0]; $target = ''
+            if ($hn -eq ([string]$set.BackupHost).Trim()) { $target = $hn }
+            elseif (-not (Test-DULokal)) {
+                try { $c = @(Search-DUAd -Base (Get-DUAdContext).Dn -Filter "(&(objectCategory=computer)(name=$short))" -Props 'dNSHostName', 'name')[0]; if ($c) { $target = if ($c.dNSHostName) { [string]$c.dNSHostName } else { [string]$c.name } } } catch { }
+            }
+            if (-not $target) { $Data += [pscustomobject]@{ Name = $short; HostOnly = $true; Error = 'kein Computer dieser Domäne' }; continue }
+            Write-DULog "Datensicherung: Host $target der virtuellen Maschinen per WinRM …"
+            $r = @(Invoke-DUOnTargets -ComputerName $target -ScriptBlock $script:BackupBlock -Credential $Credential)[0]
+            $Data += if ($r -and $r.Ok) { $r.Data } else { [pscustomobject]@{ Name = $short; HostOnly = $true; Error = $(if ($r) { [string]$r.Error } else { 'keine Antwort' }) } }
+        }
     }
     $f = @(Get-DUBackupFindings -Data $Data -Settings $set)
     Write-DULog ("Datensicherung: {0} Rot, {1} Gelb" -f @($f | Where-Object Ampel -eq 'Rot').Count, @($f | Where-Object Ampel -eq 'Gelb').Count)
