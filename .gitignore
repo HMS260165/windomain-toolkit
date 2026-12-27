@@ -2,6 +2,8 @@
 DomainUpdate/Config/DomainUpdate.config.psd1
 DomainUpdate/Config/migration.json
 DomainUpdate/Config/Backup/
+DomainUpdate/Config/EigeneSkripte.json
+DomainUpdate/Config/WindowsSkripte.json
 DomainUpdate/Config/Credentials/
 DomainUpdate/Cache/
 Cache/

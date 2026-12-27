@@ -4133,6 +4133,7 @@ function Install-DURsatTools {
 . (Join-Path $PSScriptRoot 'Private\LocalEdition.ps1')
 . (Join-Path $PSScriptRoot 'Private\SelfUpdate.ps1')
 . (Join-Path $PSScriptRoot 'Private\LogAnalysis.ps1')
+. (Join-Path $PSScriptRoot 'Private\OwnScripts.ps1')
 . (Join-Path $PSScriptRoot 'Private\ExposureBlocks.ps1')
 . (Join-Path $PSScriptRoot 'Private\Exposure.ps1')
 

@@ -44,7 +44,7 @@ function Copy-Item2([string]$From, [string]$To) {
 }
 foreach ($f in 'Show-DomainUpdateGui.ps1', 'Start-DomainUpdate.ps1', 'LICENSE', 'Tools/Build-SBOM.ps1', 'Tools/Verknuepfungen.ps1', 'Tool-Aktualisieren.cmd', 'Icons/Lokal-Update-Tool.ico', '.gitattributes', '.gitignore') { Copy-Item2 (Join-Path $Root $f) (Join-Path $OutDir $f) }
 $modSrc = Join-Path $Root 'DomainUpdate'
-$skip = '^(Config[\\/](DomainUpdate\.config\.psd1|Approvals\.json|migration\.json|Backup[\\/]|Credentials[\\/])|Cache[\\/]|Reports[\\/]|Logs?[\\/]|Edition\.psd1$)'
+$skip = '^(Config[\\/](DomainUpdate\.config\.psd1|Approvals\.json|migration\.json|(Eigene|Windows)Skripte\.json|Backup[\\/]|Credentials[\\/])|Cache[\\/]|Reports[\\/]|Logs?[\\/]|Edition\.psd1$)'
 foreach ($f in Get-ChildItem -LiteralPath $modSrc -Recurse -File) {
     $rel = $f.FullName.Substring($modSrc.Length + 1)
     if ($rel -match $skip -or $f.Name -like '*.bak') { continue }

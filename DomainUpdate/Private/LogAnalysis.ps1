@@ -98,8 +98,8 @@ $script:DULogRules = @(
        Q = @(@{ L = 'Microsoft-Windows-Windows Defender/Operational'; P = @(); I = @(1118, 1119, 2001, 2003, 2006, 3002, 5001, 5008, 5010, 5012) }); G = @()
        Empfehlung = 'Defender-Status prüfen (Get-MpComputerStatus). Abgeschalteter Echtzeitschutz ohne anderen Virenschutz ist kritisch.'; Doku = 'Defender' }
     @{ Id = 'L23'; Bereich = 'Sicherheit'; Pruefung = 'Verdächtige PowerShell-Skripte (automatisch protokolliert)'; Rolle = 'Alle'; Gelb = 1; Rot = 20
-       Q = @(@{ L = 'Microsoft-Windows-PowerShell/Operational'; P = @(); I = @(4104); V = @(3) }); G = @()
-       Empfehlung = 'PowerShell markiert Skriptblöcke mit verdächtigen Befehlen als Warnung. Beispiel lesen: eigene Verwaltungsskripte sind oft harmlos, verschleierte Befehle nicht.'; Doku = 'PsLog' }
+       Q = @(@{ L = 'Microsoft-Windows-PowerShell/Operational'; P = @(); I = @(4104); V = @(3) }); G = @(); S = $true
+       Empfehlung = 'PowerShell markiert Skriptblöcke mit verdächtigen Befehlen als Warnung, auch harmlose. Skripte dieses Toolkits zählen hier nicht mit. Beispiel und Datei prüfen: Verwaltungsskripte anderer Programme sind oft harmlos, verschleierte Befehle nicht.'; Doku = 'PsLog' }
     @{ Id = 'L24'; Bereich = 'Fernzugriff'; Pruefung = 'Remotedesktop-Anmeldungen'; Rolle = 'Alle'; Gelb = 0; Rot = 0
        Q = @(@{ L = 'Microsoft-Windows-TerminalServices-LocalSessionManager/Operational'; P = @(); I = @(21, 25) }); G = @(0, 2)
        Empfehlung = 'Zur Information: wer sich per Remotedesktop angemeldet hat und von welcher Adresse. Unbekannte Konten oder externe Adressen prüfen.'; Doku = 'Rdp' }
@@ -167,7 +167,7 @@ function Resolve-DULogDoc([string]$Key) {
 
 # Läuft auf dem Zielcomputer (lokal oder per WinRM). Liefert je Regel Anzahl, Zeitraum, Aufschlüsselung und ein Beispiel, dazu die häufigsten Fehler.
 $script:DULogBlock = {
-    param([object[]]$Rules, [int]$Days, [int]$Max, [int]$TopN)
+    param([object[]]$Rules, [int]$Days, [int]$Max, [int]$TopN, [string]$PsBlock, [hashtable]$Known)
     $since = (Get-Date).AddDays(-$Days)
     $pt = 1; $osName = ''
     try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $pt = [int]$os.ProductType; $osName = [string]$os.Caption } catch { try { $os = Get-WmiObject Win32_OperatingSystem; $pt = [int]$os.ProductType; $osName = [string]$os.Caption } catch { } }
@@ -179,7 +179,7 @@ $script:DULogBlock = {
     foreach ($r in $Rules) {
         $role = [string]$r.Rolle
         if (($role -eq 'DC' -and $pt -ne 2) -or ($role -eq 'Server' -and $pt -eq 1) -or ($role -eq 'Client' -and $pt -ne 1)) { $out.Add([pscustomobject]@{ Id = $r.Id; State = 'skip'; Count = 0 }); continue }
-        $ev = New-Object System.Collections.Generic.List[object]; $state = 'nolog'; $err = ''; $capped = $false
+        $ev = New-Object System.Collections.Generic.List[object]; $state = 'nolog'; $err = ''; $capped = $false; $scripts = ''; $total = 0
         foreach ($q in @($r.Q)) {
             foreach ($i in @($q.I)) { foreach ($p in @($q.P)) { $covered["$p|$i"] = $true }; if (-not @($q.P).Count) { $covered["*$($q.L)|$i"] = $true } }
             if (-not (& $hasLog $q.L)) { continue }
@@ -188,6 +188,8 @@ $script:DULogBlock = {
             if (@($q.P).Count) { $fh.ProviderName = @($q.P | ForEach-Object { [string]$_ }) }
             if ($q.V -and @($q.V).Count) { $fh.Level = @($q.V | ForEach-Object { [int]$_ }) }
             try {
+                # Regel L23: ganze Skripte mit Prüfsumme statt einzelner Ereignisse, mehr Ereignisse, damit viele gleiche nichts verdecken
+                if ($r.S -and $PsBlock) { $x = & ([scriptblock]::Create($PsBlock)) $since ([math]::Max($Max, 5000)) '' 400 $Known; $scripts = [string]$x.Json; $total = [int]$x.Total; continue }
                 $e = @(Get-WinEvent -FilterHashtable $fh -MaxEvents $Max -ErrorAction Stop)
                 if ($e.Count -ge $Max) { $capped = $true }
                 foreach ($x in $e) { $ev.Add($x) }
@@ -196,7 +198,7 @@ $script:DULogBlock = {
                 if ($fq -notlike 'NoMatchingEventsFound*' -and $fq -notlike 'NoMatchingProvidersFound*' -and $_.Exception.Message -notmatch 'No events were found|Es wurden keine Ereignisse gefunden|keine Ereignisse') { $state = 'error'; $err = $_.Exception.Message }
             }
         }
-        $o = [ordered]@{ Id = $r.Id; State = $state; Count = $ev.Count; Capped = $capped; First = $null; Last = $null; Top = @(); Sample = ''; Error = $err }
+        $o = [ordered]@{ Id = $r.Id; State = $state; Count = $ev.Count + $total; Capped = $capped; First = $null; Last = $null; Top = @(); Sample = ''; Error = $err; Scripts = $scripts }
         if ($ev.Count) {
             $sorted = @($ev | Sort-Object TimeCreated)
             $o.First = $sorted[0].TimeCreated; $o.Last = $sorted[-1].TimeCreated
@@ -204,9 +206,11 @@ $script:DULogBlock = {
             if (-not $msg) { $msg = "Ereignis $($sorted[-1].Id) ($($sorted[-1].ProviderName)): " + (@($sorted[-1].Properties | Select-Object -First 6 | ForEach-Object { [string]$_.Value }) -join ' | ') }
             $o.Sample = & $short $msg
             if (@($r.G).Count) {
-                $o.Top = @($ev | ForEach-Object {
-                        $x = $_; @(@($r.G) | ForEach-Object { $v = ''; try { if ($x.Properties.Count -gt [int]$_) { $v = ([string]$x.Properties[[int]$_].Value).Trim() } } catch { }; if ($v -and $v -ne '-') { $v } }) -join ' / '
-                    } | Where-Object { $_ } | Group-Object | Sort-Object Count -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Name) ($($_.Count))" })
+                # foreach statt ForEach-Object: Windows protokolliert sonst je Ereignis einen eigenen Skriptblock als verdächtig (4104)
+                $names = @(foreach ($x in $ev) {
+                        @(foreach ($i in @($r.G)) { $v = ''; try { if ($x.Properties.Count -gt [int]$i) { $v = ([string]$x.Properties[[int]$i].Value).Trim() } } catch { }; if ($v -and $v -ne '-') { $v } }) -join ' / '
+                    })
+                $o.Top = @($names | Where-Object { $_ } | Group-Object | Sort-Object Count -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Name) ($($_.Count))" })
             }
         }
         $out.Add([pscustomobject]$o)
@@ -249,6 +253,19 @@ function Get-DULogAnalysisFindings {
             $rule = $byId[[string]$x.Id]; if (-not $rule) { continue }
             if ([string]$x.State -eq 'error') { $errs += "$($x.Id): $($x.Error)" }
             $n = [int]$x.Count; if ($n -le 0) { continue }
+            if ($x.PSObject.Properties['Scripts'] -and [string]$x.Scripts) {
+                # Regel L23: eigene Skripte (gleiche Prüfsumme) als Hinweis L89, nur der Rest zählt
+                $sp = Split-DUPsScript ([string]$x.Scripts) $pc; $plus = $(if ($sp.Capped) { '+' })
+                $span = { param($l) $a = @($l | ForEach-Object { [datetime]$_.First } | Sort-Object); $b = @($l | ForEach-Object { [datetime]$_.Last } | Sort-Object); "$(& $fmt $a[0]) - $(& $fmt $b[-1])" }
+                if ($sp.OwnCount) { $rows.Add((& $R 'L89' $rule.Bereich 'PowerShell-Skripte dieses Toolkits (nicht gewertet)' 'Info' "$($sp.OwnCount)$plus" (& $span $sp.Own) "$($sp.Own.Count) verschiedene Skripte, am vollständigen Inhalt erkannt" $sp.Own[0].Sample 'Nichts zu tun. Windows markiert auch die Prüfungen dieses Toolkits. Ein verändertes Skript zählt nicht als eigenes.' (Resolve-DULogDoc $rule.Doku))) }
+                if ($sp.WinCount) { $rows.Add((& $R 'L88' $rule.Bereich 'PowerShell-Skripte von Windows selbst (nicht gewertet)' 'Info' "$($sp.WinCount)$plus" (& $span $sp.Win) "$($sp.Win.Count) verschiedene Skripte, mit den signierten Windows-Modulen verglichen" $sp.Win[0].Sample 'Nichts zu tun. PowerShell erzeugt sie beim Laden von Windows-Modulen, z. B. für Netzwerk, Firewall und Freigaben.' (Resolve-DULogDoc $rule.Doku))) }
+                $n = [int]$sp.OtherCount; if ($n -le 0) { continue }
+                $t = Get-DULogThreshold $rule $Settings; $amp = 'Info'
+                if ($t[1] -gt 0 -and $n -ge $t[1]) { $amp = 'Rot' } elseif ($t[0] -gt 0 -and $n -ge $t[0]) { $amp = 'Gelb' }
+                $det = @($sp.Other | Group-Object { if ([string]$_.Path) { [string]$_.Path } else { 'ohne Datei' } } | ForEach-Object { $c = 0; foreach ($y in $_.Group) { $c += [int]$y.N }; [pscustomobject]@{ T = "$($_.Name) ($c)"; C = $c } } | Sort-Object C -Descending | Select-Object -First 5 | ForEach-Object { $_.T }) -join ', '
+                $rows.Add((& $R $rule.Id $rule.Bereich $rule.Pruefung $amp "$n$plus" $(if ($sp.Other) { & $span $sp.Other } else { '' }) $det $(if ($sp.Other) { [string]$sp.Other[0].Sample } else { '' }) $rule.Empfehlung (Resolve-DULogDoc $rule.Doku)))
+                continue
+            }
             $t = Get-DULogThreshold $rule $Settings
             $amp = 'Info'
             if ($t[1] -gt 0 -and $n -ge $t[1]) { $amp = 'Rot' } elseif ($t[0] -gt 0 -and $n -ge $t[0]) { $amp = 'Gelb' }
@@ -310,9 +327,9 @@ function Get-DULogAnalysis {
         }
         $rules = @($script:DULogRules | Where-Object { @($set.Disabled) -notcontains $_.Id -and (-not $Rule -or $Rule -contains $_.Id) })
         # nur serialisierbare Werte übergeben (WinRM)
-        $ship = @($rules | ForEach-Object { @{ Id = $_.Id; Rolle = $_.Rolle; G = @($_.G); Q = @($_.Q | ForEach-Object { @{ L = $_.L; P = @($_.P); I = @($_.I); V = @($_.V | Where-Object { $_ }) } }) } })
+        $ship = @($rules | ForEach-Object { @{ Id = $_.Id; Rolle = $_.Rolle; G = @($_.G); S = [bool]$_.S; Q = @($_.Q | ForEach-Object { @{ L = $_.L; P = @($_.P); I = @($_.I); V = @($_.V | Where-Object { $_ }) } }) } })
         Write-DULog "Loganalyse: $(@($ComputerName).Count) Computer, $($set.Days) Tage, $($ship.Count) Regeln …"
-        $Data = @(foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:DULogBlock -ArgumentList (@(, $ship) + @([int]$set.Days, [int]$set.MaxEvents, [int]$set.TopErrors)) -Credential $Credential)) {
+        $Data = @(foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:DULogBlock -ArgumentList (@(, $ship) + @([int]$set.Days, [int]$set.MaxEvents, [int]$set.TopErrors, $script:DUPsScriptBlock.ToString(), (Get-DUWinScriptKnown $ComputerName))) -Credential $Credential)) {
                 if ($r.Ok -and $r.Data) { $r.Data } else { [pscustomobject]@{ Name = ($r.ComputerName -split '\.')[0]; Error = $(if ($r.Error) { [string]$r.Error } else { 'keine Daten' }) } } })
         # Angriffe von außen und DHCP-Server, nur auf erreichbaren Computern und nicht bei der Suche nach einzelnen Regeln
         $dead = @($Data | Where-Object { $_.Error } | ForEach-Object { ([string]$_.Name -split '\.')[0] })
@@ -361,6 +378,7 @@ function Search-DUEventLog {
     .PARAMETER Text     Teiltext in Meldung oder Quelle (ohne Groß-/Kleinschreibung).
     .EXAMPLE   Search-DUEventLog -ComputerName DC01 -LogName Security -Id 4740 -Hours 48
     .PARAMETER Rule     Ereignisse hinter einer Regel der Loganalyse (z. B. L06), Zeitraum über -Hours.
+               L23 zeigt nur fremde PowerShell-Skripte, L88 die von Windows selbst, L89 die des Toolkits.
     .EXAMPLE   Search-DUEventLog -ComputerName PC02 -Level Kritisch, Fehler -Text 'Outlook'
     .EXAMPLE   Search-DUEventLog -ComputerName SRV01 -Rule L06 -Hours 168
     #>
@@ -369,6 +387,15 @@ function Search-DUEventLog {
         [ValidateRange(1, 2000)][int]$MaxEvents = 200, [pscredential]$Credential, [ValidatePattern('^L\d\d$')][string]$Rule)
     if (-not $ComputerName) { $ComputerName = @($env:COMPUTERNAME) }
     if ($Rule) {
+        if ($Rule -in 'L23', 'L88', 'L89') {
+            # Markierte PowerShell-Skripte: L23 = fremde, L88 = von Windows erzeugte, L89 = eigene. Je Skript eine Zeile, die neueste Ausführung zuerst
+            return @(foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:DUPsScriptBlock -ArgumentList @((Get-Date).AddHours(-$Hours), 20000, [string]$Text, 600, (Get-DUWinScriptKnown $ComputerName)) -Credential $Credential)) {
+                    $n = ($r.ComputerName -split '\.')[0].ToUpper(); $row = { param($at, $lv, $m) [pscustomobject]@{ Computer = $n; Zeit = $at; Protokoll = 'Microsoft-Windows-PowerShell/Operational'; Quelle = 'Microsoft-Windows-PowerShell'; Id = 4104; Ebene = $lv; Meldung = $m } }
+                    if (-not $r.Ok) { if ([string]$r.Error -notmatch 'No events were found|keine Ereignisse') { & $row $null 'Fehler' "nicht gelesen: $($r.Error)" }; continue }
+                    $sp = Split-DUPsScript ([string]$r.Data.Json) $n; $what = switch ($Rule) { 'L89' { 'Skript dieses Toolkits' } 'L88' { 'Skript von Windows' } default { 'Fremdes Skript' } }
+                    foreach ($x in @($(switch ($Rule) { 'L89' { $sp.Own } 'L88' { $sp.Win } default { $sp.Other } }) | Select-Object -First $MaxEvents)) { & $row ([datetime]$x.Last) 'Warnung' "$what, $([int]$x.N)-mal seit $(([datetime]$x.First).ToString('dd.MM.yyyy HH:mm'))$(if ([string]$x.Path) { ", Datei $($x.Path)" })$(if (-not [string]$x.H) { ', unvollständig protokolliert' }): $($x.Sample)" }
+                })
+        }
         # Ereignisse hinter einer Regel der Loganalyse (z. B. L06): je Abfrage der Regel suchen
         $r = @($script:DULogRules | Where-Object { $_.Id -eq $Rule })[0]
         if (-not $r) { throw "Regel $Rule unbekannt (Get-DULogRule)." }
