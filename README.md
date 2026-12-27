@@ -61,7 +61,7 @@ DomainUpdate\
 │  ├─ Gruppen.cmd                    Gruppen anzeigen/anlegen/kopieren, Mitglieder pflegen, Gruppen übertragen
 │  └─ Persoenliche-Laufwerke.cmd     Freigabe Home$ / Umleitung$ einrichten, Basisordner anlegen, Ordnerumleitung
 ├─ Geraete-Hygiene\  Geraete-Pruefung.cmd, Geraete-Korrektur.cmd, Temp-Leeren.cmd, LAPS-Einrichten.cmd, Netzwerkgeraete-Pruefung.cmd, Treiber-BIOS.cmd
-├─ Ueberwachung\    Ueberwachung.cmd (offene Updates nach KEV/EPSS, Zertifikate, Datensicherung), Loganalyse.cmd, Angriffspruefung.cmd, DHCP-DNS-Konto.cmd, Freigaben-Pruefung.cmd, Sicherheitsbericht.cmd
+├─ Ueberwachung\    Ueberwachung.cmd (offene Updates nach KEV/EPSS, Zertifikate, Datensicherung), Loganalyse.cmd, Angriffspruefung.cmd, DHCP-DNS-Konto.cmd, Freigaben-Pruefung.cmd, Sicherheitsbericht.cmd, Host-Sicherung.cmd (auf dem Hyper-V-Host starten)
 ├─ AD-Hygiene\
 │  ├─ AD-Pruefung.cmd                AD-Prüfung mit Ampel + Bericht (ändert nichts)
 │  ├─ AD-Korrektur.cmd               Korrektur zu einem Prüfpunkt (Vorschau, Rückfrage, Sicherung)
@@ -595,6 +595,14 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 **Lokales Admin-Konto WS_Admin**: Empfohlen ist **Windows LAPS** (Menü *Sicherheit → WS_Admin per Windows LAPS einrichten* bzw. `LAPS-Einrichten.cmd`). Das Tool erweitert auf Wunsch einmalig das AD-Schema (nicht rückgängig zu machen, Schema-Admins), gibt den Computern der gewählten OUs das Recht, ihr Kennwort ins AD zu schreiben, und legt die GPO *DomainUpdate - LAPS* an (Sicherung im AD verschlüsselt, Wechsel alle 30 Tage, 16 Zeichen, nach Benutzung neu setzen und abmelden). Auf Windows 11 24H2 und Server 2025 legt Windows das Konto **WS_Admin selbst an** und verwaltet es (automatische Kontoverwaltung). Kennwort anzeigen bzw. sofort neu setzen: *LAPS: Stand / Kennwort anzeigen* – Kennwörter werden nie protokolliert. Ohne LAPS gibt es als Notlösung *lokales Konto WS_Admin anlegen* (eigenes Zufallskennwort je Gerät, nur einmal angezeigt, nicht gespeichert).
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
+
+## Neu in v5.9.2: Sicherung virtueller Server über den Host
+
+- Die **Prüfung der Datensicherung** meldete virtuelle Server rot, wenn sie nur über ihren Host gesichert werden, weil sie allein im Server selbst nach einer Sicherung suchte. Ein Hyper-V-Server kennt den Namen seines Hosts; ohne eigene Sicherung zählt jetzt die Sicherung dort (ActiveImage Protector, Veeam, Windows Server-Sicherung), Zeile „Sicherung über den Host“.
+- **Rot** bleibt es, wenn die Sicherung des Hosts fehlt, fehlgeschlagen oder zu alt ist. **Gelb**, wenn der Host nicht geprüft werden kann (nicht in der Domäne, nicht per WinRM erreichbar). **Grün**, wenn ein Ereignis von ActiveImage Protector den Server beim Namen nennt. **Info**, wenn der Host erfolgreich sichert, das Protokoll die enthaltenen Server aber nicht nennt: einmal in der Sicherungskonsole nachsehen.
+- **Hyper-V-Host außerhalb der Domäne:** Toolkit-ZIP auf dem Host entpacken und einmal `Ueberwachung\Host-Sicherung.cmd` starten. Der Host meldet seinen Sicherungsstand dann stündlich über den Hyper-V-Datenaustausch an seine Server, ohne Kennwort, Domäne oder Netzwerkfreigabe. Bleibt die Meldung länger als 6 Stunden aus, wird die Zeile gelb.
+- **VMware und andere:** Nennt ActiveImage Protector auf einem geprüften Server die VM in seinen Ereignissen, wird das von selbst gefunden. Sonst den Windows-Computer mit der Sicherungssoftware angeben (Fenster Datensicherung, *Sicherungscomputer …*, oder `Ueberwachung.cmd`, Auswahl H; Konfiguration `Monitoring.BackupHost`).
+- ActiveImage Protector schreibt Ergebnisse nur ins Windows-Ereignisprotokoll, wenn das in seinen Einstellungen eingeschaltet ist. Sonst steht der Host auf Gelb.
 
 ## Neu in v5.9.1: keine Fehlalarme mehr durch eigene PowerShell-Skripte
 
