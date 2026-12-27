@@ -4366,6 +4366,14 @@ function Start-BackupCheck {
 function Show-BackupGrid {
     Show-ActionGrid 'Datensicherung der Server' { @($script:bkRows) } @('@Ampel=Status', 'Computer', 'Pruefung=Prüfung', 'Wert=Ergebnis') @(
         @{ Label = 'Anleitung öffnen'; Icon = 0xE897; NeedSel = $true; Default = $true; When = { param($s) [bool]@($s)[0].Doku }; Act = { param($s) Start-Process @($s)[0].Doku } }
+        @{ Label = 'Sicherungscomputer …'; Icon = 0xE977; NoMenu = $true; Act = { param($s)
+            $cur = ''; try { $cur = [string](Import-DUConfig -Path $ui.TxtConfig.Text).Monitoring.BackupHost } catch { }
+            $v = Show-Input "Nur nötig, wenn virtuelle Server nicht von ihrem Hyper-V-Host gesichert werden, zum Beispiel bei VMware.`n`nName des Windows-Computers, auf dem die Sicherungssoftware (z. B. ActiveImage Protector) läuft. Er muss in der Domäne und per WinRM erreichbar sein. Leer = Hyper-V-Host automatisch.`n`nGespeichert in der Konfiguration ($($ui.TxtConfig.Text)), vorher Sicherung." 'Sicherungscomputer der virtuellen Server' $cur
+            if ($null -eq $v) { return }
+            $v = ([string]$v).Trim(); if ($v -eq $cur) { return }
+            if ($v -and $v -notmatch '^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$') { [void][System.Windows.MessageBox]::Show("Kein gültiger Computername: $v", 'Datensicherung', 'OK', 'Warning'); return }
+            Set-DUConfigValue -Section Monitoring -Key BackupHost -Value $v -Comment 'Computer mit der Sicherungssoftware für virtuelle Server' -ConfigPath $ui.TxtConfig.Text -Confirm:$false
+            Start-BackupCheck } }
         @{ Label = 'Neu prüfen'; Icon = 0xE72C; NoMenu = $true; Act = { param($s) Start-BackupCheck } }
     ) 'Nur lesen. Rot = letzte erfolgreiche Sicherung älter als 26 Stunden, letzter Lauf fehlgeschlagen oder keine Sicherung erkannt. Virtuelle Server ohne eigene Sicherung werden über ihren Hyper-V-Host bewertet (Zeile "Sicherung über den Host"); Info heißt: Der Host sichert, ob dieser Server enthalten ist, bitte dort einmal nachsehen. Schattenkopien (Vorgängerversionen) sind hilfreich, ersetzen aber keine Sicherung. Andere Sicherungsprogramme werden erkannt, ihr Ergebnis bitte in deren Konsole prüfen. Tipp: Wiederherstellung regelmäßig testen.' { param($r)
         "$($r.Computer) - $($r.Pruefung) ($($r.Ampel))`nErgebnis: $($r.Wert)$(if ($r.Empfehlung) { "`nEmpfehlung: $($r.Empfehlung)" })$(if ($r.Doku) { "`nLink: $($r.Doku)" })" }

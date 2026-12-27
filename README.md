@@ -61,7 +61,7 @@ DomainUpdate\
 │  ├─ Gruppen.cmd                    Gruppen anzeigen/anlegen/kopieren, Mitglieder pflegen, Gruppen übertragen
 │  └─ Persoenliche-Laufwerke.cmd     Freigabe Home$ / Umleitung$ einrichten, Basisordner anlegen, Ordnerumleitung
 ├─ Geraete-Hygiene\  Geraete-Pruefung.cmd, Geraete-Korrektur.cmd, Temp-Leeren.cmd, LAPS-Einrichten.cmd, Netzwerkgeraete-Pruefung.cmd, Treiber-BIOS.cmd
-├─ Ueberwachung\    Ueberwachung.cmd (offene Updates nach KEV/EPSS, Zertifikate, Datensicherung), Loganalyse.cmd, Angriffspruefung.cmd, DHCP-DNS-Konto.cmd, Freigaben-Pruefung.cmd, Sicherheitsbericht.cmd
+├─ Ueberwachung\    Ueberwachung.cmd (offene Updates nach KEV/EPSS, Zertifikate, Datensicherung), Loganalyse.cmd, Angriffspruefung.cmd, DHCP-DNS-Konto.cmd, Freigaben-Pruefung.cmd, Sicherheitsbericht.cmd, Host-Sicherung.cmd (auf dem Hyper-V-Host starten)
 ├─ AD-Hygiene\
 │  ├─ AD-Pruefung.cmd                AD-Prüfung mit Ampel + Bericht (ändert nichts)
 │  ├─ AD-Korrektur.cmd               Korrektur zu einem Prüfpunkt (Vorschau, Rückfrage, Sicherung)
@@ -600,7 +600,8 @@ Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Absc
 
 - Die **Prüfung der Datensicherung** meldete virtuelle Server rot, wenn sie nur über ihren Host gesichert werden, weil sie allein im Server selbst nach einer Sicherung suchte. Ein Hyper-V-Server kennt den Namen seines Hosts; ohne eigene Sicherung zählt jetzt die Sicherung dort (ActiveImage Protector, Veeam, Windows Server-Sicherung), Zeile „Sicherung über den Host“.
 - **Rot** bleibt es, wenn die Sicherung des Hosts fehlt, fehlgeschlagen oder zu alt ist. **Gelb**, wenn der Host nicht geprüft werden kann (nicht in der Domäne, nicht per WinRM erreichbar). **Grün**, wenn ein Ereignis von ActiveImage Protector den Server beim Namen nennt. **Info**, wenn der Host erfolgreich sichert, das Protokoll die enthaltenen Server aber nicht nennt: einmal in der Sicherungskonsole nachsehen.
-- VMware und andere: Der Host ist aus dem Server heraus nicht erkennbar. Den Windows-Computer mit der Sicherungssoftware in der Konfiguration unter `Monitoring.BackupHost` eintragen.
+- **Hyper-V-Host außerhalb der Domäne:** Toolkit-ZIP auf dem Host entpacken und einmal `Ueberwachung\Host-Sicherung.cmd` starten. Der Host meldet seinen Sicherungsstand dann stündlich über den Hyper-V-Datenaustausch an seine Server, ohne Kennwort, Domäne oder Netzwerkfreigabe. Bleibt die Meldung länger als 6 Stunden aus, wird die Zeile gelb.
+- **VMware und andere:** Nennt ActiveImage Protector auf einem geprüften Server die VM in seinen Ereignissen, wird das von selbst gefunden. Sonst den Windows-Computer mit der Sicherungssoftware angeben (Fenster Datensicherung, *Sicherungscomputer …*, oder `Ueberwachung.cmd`, Auswahl H; Konfiguration `Monitoring.BackupHost`).
 - ActiveImage Protector schreibt Ergebnisse nur ins Windows-Ereignisprotokoll, wenn das in seinen Einstellungen eingeschaltet ist. Sonst steht der Host auf Gelb.
 
 ## Neu in v5.9.1: keine Fehlalarme mehr durch eigene PowerShell-Skripte
