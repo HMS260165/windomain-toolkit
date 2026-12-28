@@ -596,6 +596,12 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.9.3: Datensicherung ohne Wochenenden und Feiertage
+
+- Beim **Alter der letzten Sicherung** zählen Samstage, Sonntage und gesetzliche Feiertage nicht mehr mit. Sicherung am Freitagabend, Prüfung am Montagmorgen: Grün. Fehlt eine Sicherung an einem Arbeitstag, bleibt es bei Rot. Eine **fehlgeschlagene** Sicherung ist immer rot, auch am Wochenende.
+- Gilt für Windows Server-Sicherung, Veeam, ActiveImage Protector, die Sicherung über den Host, Dateiversionsverlauf und Schattenkopien.
+- Vorgabe sind die Feiertage von Nordrhein-Westfalen, dazu Heiligabend und Silvester. Anderes Bundesland: Fenster Datensicherung, Knopf *Feiertage …*, oder `Ueberwachung.cmd`, Auswahl F (Konfiguration `Monitoring.HolidayRegion`). Brückentage und Betriebsferien: `Monitoring.FreeDays`. Abschalten: `Monitoring.BackupSkipFreeDays = $false`.
+
 ## Neu in v5.9.2: Sicherung virtueller Server über den Host
 
 - Die **Prüfung der Datensicherung** meldete virtuelle Server rot, wenn sie nur über ihren Host gesichert werden, weil sie allein im Server selbst nach einer Sicherung suchte. Ein Hyper-V-Server kennt den Namen seines Hosts; ohne eigene Sicherung zählt jetzt die Sicherung dort (ActiveImage Protector, Veeam, Windows Server-Sicherung), Zeile „Sicherung über den Host“.

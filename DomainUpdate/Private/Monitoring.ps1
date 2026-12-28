@@ -17,7 +17,7 @@ $script:DUMonDocs = @{
 }
 
 function Get-DUMonitorSettings([hashtable]$Config) {
-    $s = @{ CertWarnDays = 30; CertInfoDays = 60; Urls = @(); BackupMaxHours = 26; BackupHost = ''; ShadowMaxHours = 48; RunDays = 30 }
+    $s = @{ CertWarnDays = 30; CertInfoDays = 60; Urls = @(); BackupMaxHours = 26; BackupHost = ''; BackupSkipFreeDays = $true; HolidayRegion = 'NW'; FreeDays = @('24.12.', '31.12.'); ShadowMaxHours = 48; RunDays = 30 }
     if ($Config -and $Config.Monitoring) { foreach ($k in @($Config.Monitoring.Keys)) { $s[$k] = $Config.Monitoring[$k] } }
     $s
 }
@@ -211,6 +211,58 @@ function Get-DUCertificateHealth {
     @($f) + $sum.ToArray()
 }
 
+# ------------------------------ Arbeitsfreie Tage ------------------------------
+$script:DUHolidayCache = @{}
+function Get-DUGermanHoliday {
+    <#
+    .SYNOPSIS  Gesetzliche Feiertage eines Jahres in Deutschland. -Region = Kürzel des Bundeslands (BW BY BE BB HB HH HE MV NI NW RP SL SN ST SH TH), 'DE' oder leer = nur die bundesweiten.
+    #>
+    param([Parameter(Mandatory)][int]$Year, [string]$Region = '')
+    $a = $Year % 19; $b = [math]::Floor($Year / 100); $c = $Year % 100   # Ostersonntag nach Gauß/Meeus (gregorianisch)
+    $h = (19 * $a + $b - [math]::Floor($b / 4) - [math]::Floor(($b - [math]::Floor(($b + 8) / 25) + 1) / 3) + 15) % 30
+    $l = (32 + 2 * ($b % 4) + 2 * [math]::Floor($c / 4) - $h - ($c % 4)) % 7
+    $m = $h + $l - 7 * [math]::Floor(($a + 11 * $h + 22 * $l) / 451) + 114
+    $easter = New-Object datetime $Year, ([int][math]::Floor($m / 31)), ([int]($m % 31) + 1)
+    $d = { param($mo, $da) New-Object datetime $Year, $mo, $da }
+    $o = [System.Collections.Generic.List[datetime]]::new()
+    foreach ($x in (& $d 1 1), $easter.AddDays(-2), $easter.AddDays(1), (& $d 5 1), $easter.AddDays(39), $easter.AddDays(50), (& $d 10 3), (& $d 12 25), (& $d 12 26)) { $o.Add($x) }
+    $rg = ([string]$Region).Trim().ToUpper()
+    if ($rg -in 'BW', 'BY', 'ST') { $o.Add((& $d 1 6)) }                                              # Heilige Drei Könige
+    if ($rg -in 'BE', 'MV') { $o.Add((& $d 3 8)) }                                                    # Frauentag
+    if ($rg -in 'BW', 'BY', 'HE', 'NW', 'RP', 'SL') { $o.Add($easter.AddDays(60)) }                   # Fronleichnam
+    if ($rg -in 'BY', 'SL') { $o.Add((& $d 8 15)) }                                                   # Mariä Himmelfahrt (Bayern: überwiegend katholische Gemeinden)
+    if ($rg -eq 'TH') { $o.Add((& $d 9 20)) }                                                         # Weltkindertag
+    if ($rg -in 'BB', 'HB', 'HH', 'MV', 'NI', 'SH', 'SN', 'ST', 'TH') { $o.Add((& $d 10 31)) }        # Reformationstag
+    if ($rg -in 'BW', 'BY', 'NW', 'RP', 'SL') { $o.Add((& $d 11 1)) }                                 # Allerheiligen
+    if ($rg -eq 'SN') { $x = & $d 11 22; while ($x.DayOfWeek -ne 'Wednesday') { $x = $x.AddDays(-1) }; $o.Add($x) }   # Buß- und Bettag
+    $o.ToArray()
+}
+function Test-DUFreeDay([datetime]$Date, [hashtable]$Settings) {
+    # Samstag, Sonntag, gesetzlicher Feiertag oder eigener freier Tag (Monitoring.FreeDays: 'TT.MM.' jedes Jahr, 'TT.MM.JJJJ' einmalig)
+    if ($Date.DayOfWeek -in 'Saturday', 'Sunday') { return $true }
+    $k = "$($Date.Year)|$($Settings.HolidayRegion)"
+    if (-not $script:DUHolidayCache.ContainsKey($k)) { $script:DUHolidayCache[$k] = @(Get-DUGermanHoliday -Year $Date.Year -Region $Settings.HolidayRegion | ForEach-Object { $_.ToString('yyyyMMdd') }) }
+    if ($script:DUHolidayCache[$k] -contains $Date.ToString('yyyyMMdd')) { return $true }
+    $inv = [Globalization.CultureInfo]::InvariantCulture
+    foreach ($f in @($Settings.FreeDays)) { if ($f -and ([string]$f).Trim() -in $Date.ToString('dd.MM.', $inv), $Date.ToString('dd.MM.yyyy', $inv)) { return $true } }
+    $false
+}
+function Get-DUBackupAge {
+    <# Alter einer Sicherung in Stunden, Wochenenden und Feiertage nicht mitgezählt (Monitoring.BackupSkipFreeDays). Note erklärt es, wenn die Sicherung sonst zu alt wäre. Ohne Zeitpunkt 99999. #>
+    param([object]$Time, [hashtable]$Settings, [datetime]$Now, [double]$Max)
+    $t0 = $null; try { if ($Time) { $t0 = [datetime]$Time } } catch { }
+    if (-not $t0) { return [pscustomobject]@{ Hours = 99999; Note = '' } }
+    $raw = ($Now - $t0).TotalHours; $h = $raw
+    if ($Settings.BackupSkipFreeDays -and $raw -gt 0 -and $raw -lt 24 * 366) {
+        for ($d = $t0.Date; $d -le $Now.Date; $d = $d.AddDays(1)) {
+            if (-not (Test-DUFreeDay $d $Settings)) { continue }
+            $from = if ($d -gt $t0) { $d } else { $t0 }; $to = if ($d.AddDays(1) -lt $Now) { $d.AddDays(1) } else { $Now }
+            $h -= ($to - $from).TotalHours
+        }
+    }
+    [pscustomobject]@{ Hours = [int]$h; Note = $(if ([int]$raw -gt $Max -and [int]$h -le $Max) { ' (Wochenende und Feiertage nicht mitgezählt)' } else { '' }) }
+}
+
 # ------------------------------ Datensicherung ------------------------------
 $script:BackupBlock = {
     $o = [ordered]@{ Name = $env:COMPUTERNAME; Wsb = $null; Veeam = @(); VeeamSvc = @(); Shadows = @(); Other = @(); Wbadmin = ''; FileHistory = @(); ClientBackup = $null; OneDrive = @(); Aip = $null; Vm = $null }
@@ -373,9 +425,9 @@ function Get-DUHostBackupFinding {
     $ev = @(Get-DUVmBackupEvent $HostData @([string]$Entry.Name, $vn))
     if ($ev.Count) {
         $ok = @($ev | Where-Object { $_.Result -in 'Success', 'Warning' })[0]
-        $h = if ($ok) { ($Now - [datetime]$ok.Time).TotalHours } else { 99999 }
-        $txt = "auf $hs, letztes Ereignis zu dieser VM $(([datetime]$ev[0].Time).ToString('dd.MM.yyyy HH:mm')): $($ev[0].Result)$(if ($ok) { ", letzte erfolgreiche $(([datetime]$ok.Time).ToString('dd.MM.yyyy HH:mm'))" })"
-        if ($ev[0].Result -eq 'Failed' -or $h -gt $max) { return & $R 'Rot' $txt "Sicherung dieser VM fehlgeschlagen oder älter als $max Stunden: Aufgabenprotokoll in der AIP-Konsole auf $hs prüfen." $script:DUMonDocs.Aip }
+        $age = Get-DUBackupAge $ok.Time $Settings $Now $max; $h = $age.Hours
+        $txt = "auf $hs, letztes Ereignis zu dieser VM $(([datetime]$ev[0].Time).ToString('dd.MM.yyyy HH:mm')): $($ev[0].Result)$(if ($ok) { ", letzte erfolgreiche $(([datetime]$ok.Time).ToString('dd.MM.yyyy HH:mm'))$($age.Note)" })"
+        if ($ev[0].Result -eq 'Failed' -or $h -gt $max) { return & $R 'Rot' $txt "Sicherung dieser VM fehlgeschlagen oder älter als $max Stunden$(if ($Settings.BackupSkipFreeDays) { " an Arbeitstagen" }): Aufgabenprotokoll in der AIP-Konsole auf $hs prüfen." $script:DUMonDocs.Aip }
         if ($ev[0].Result -eq 'Warning') { return & $R 'Gelb' $txt "Letzte Sicherung mit Warnung: Aufgabenprotokoll in der AIP-Konsole auf $hs prüfen." $script:DUMonDocs.Aip }
         return & $R 'Grün' $txt '' $script:DUMonDocs.Aip
     }
@@ -404,23 +456,23 @@ function Get-DUBackupFindings {
         if ($d.Wsb -and ($d.Wsb.LastSuccess -or $d.Wsb.LastTime)) {
             $found = $true
             $ls = $null; try { if ($d.Wsb.LastSuccess -and ([datetime]$d.Wsb.LastSuccess).Year -gt 2000) { $ls = [datetime]$d.Wsb.LastSuccess } } catch { }
-            $h = if ($ls) { [int]($Now - $ls).TotalHours } else { 99999 }
+            $age = Get-DUBackupAge $ls $Settings $Now $max; $h = $age.Hours
             $bad = ([string]$d.Wsb.LastResult -notin '', '0')
             $amp = 'Grün'; $rec = ''
-            if (-not $ls -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzte erfolgreiche Sicherung älter als $max Stunden: Sicherungsziel, Zeitplan und Ereignisprotokoll (Microsoft-Windows-Backup) prüfen." }
+            if (-not $ls -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzte erfolgreiche Sicherung älter als $max Stunden$(if ($Settings.BackupSkipFreeDays) { " an Arbeitstagen" }): Sicherungsziel, Zeitplan und Ereignisprotokoll (Microsoft-Windows-Backup) prüfen." }
             elseif ($bad) { $amp = 'Gelb'; $rec = "Letzter Lauf mit Fehler $($d.Wsb.LastResult): $($d.Wsb.Detailed)" }
-            & $R 'B01' 'Windows Server-Sicherung' $amp "letzte erfolgreiche: $(if ($ls) { $ls.ToString('dd.MM.yyyy HH:mm') } else { 'keine' }), $($d.Wsb.Versions) Versionen, nächste: $(if ($d.Wsb.Next) { ([datetime]$d.Wsb.Next).ToString('dd.MM.yyyy HH:mm') } else { 'nicht geplant' })" $rec $script:DUMonDocs.Wsb
+            & $R 'B01' 'Windows Server-Sicherung' $amp "letzte erfolgreiche: $(if ($ls) { $ls.ToString('dd.MM.yyyy HH:mm') + $age.Note } else { 'keine' }), $($d.Wsb.Versions) Versionen, nächste: $(if ($d.Wsb.Next) { ([datetime]$d.Wsb.Next).ToString('dd.MM.yyyy HH:mm') } else { 'nicht geplant' })" $rec $script:DUMonDocs.Wsb
         }
         if (@($d.Veeam).Count) {
             $found = $true
             $last = @($d.Veeam | Sort-Object Time -Descending)[0]
             $lastOk = @($d.Veeam | Where-Object { $_.Result -in 'Success', 'Warning' } | Sort-Object Time -Descending)[0]
-            $h = if ($lastOk) { [int]($Now - [datetime]$lastOk.Time).TotalHours } else { 99999 }
+            $age = Get-DUBackupAge $lastOk.Time $Settings $Now $max; $h = $age.Hours
             $amp = 'Grün'; $rec = ''
-            if ($last.Result -eq 'Failed' -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzter Veeam-Lauf fehlgeschlagen oder letzte erfolgreiche Sicherung älter als $max Stunden: Veeam-Konsole prüfen." }
+            if ($last.Result -eq 'Failed' -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzter Veeam-Lauf fehlgeschlagen oder letzte erfolgreiche Sicherung älter als $max Stunden$(if ($Settings.BackupSkipFreeDays) { " an Arbeitstagen" }): Veeam-Konsole prüfen." }
             elseif ($last.Result -eq 'Warning') { $amp = 'Gelb'; $rec = 'Letzter Lauf mit Warnung: Details in der Veeam-Konsole.' }
             $doc = if ($last.Log -eq 'Veeam Backup') { $script:DUMonDocs.VeeamVbr } else { $script:DUMonDocs.Veeam }
-            & $R 'B02' "Veeam ($($last.Log))" $amp "letzter Lauf $(([datetime]$last.Time).ToString('dd.MM.yyyy HH:mm')): $($last.Result)$(if ($lastOk) { ", letzte erfolgreiche $(([datetime]$lastOk.Time).ToString('dd.MM.yyyy HH:mm'))" })" $rec $doc
+            & $R 'B02' "Veeam ($($last.Log))" $amp "letzter Lauf $(([datetime]$last.Time).ToString('dd.MM.yyyy HH:mm')): $($last.Result)$(if ($lastOk) { ", letzte erfolgreiche $(([datetime]$lastOk.Time).ToString('dd.MM.yyyy HH:mm'))$($age.Note)" })" $rec $doc
         }
         elseif (@($d.VeeamSvc).Count) { $found = $true; & $R 'B02' 'Veeam' 'Gelb' "Dienst vorhanden ($(@($d.VeeamSvc) -join ', ')), aber kein Auftragsende (Ereignis 190) im Protokoll" 'Prüfen, ob Sicherungsaufträge eingerichtet sind und laufen.' $script:DUMonDocs.Veeam }
         if ($d.PSObject.Properties['Aip'] -and $d.Aip) {
@@ -432,23 +484,23 @@ function Get-DUBackupFindings {
             if (-not $a.Running) { & $R 'B09' $nm 'Rot' "Dienst läuft nicht: $svcTxt" 'Dienst "ActiveImage Protector Service" starten (Starttyp Automatisch) - ohne Dienst laufen keine geplanten Sicherungen.' $script:DUMonDocs.Aip }
             elseif (-not $last) { & $R 'B09' $nm 'Gelb' "Dienst läuft ($svcTxt), aber kein Sicherungsergebnis im Ereignisprotokoll der letzten 31 Tage" 'Ergebnis in der AIP-Konsole unter Dashboard > Aufgabenprotokoll prüfen; ggf. Ereignisprotokoll-Ausgabe in den Benachrichtigungseinstellungen einschalten.' $script:DUMonDocs.Aip }
             else {
-                $h = if ($lastOk) { [int]($Now - [datetime]$lastOk.Time).TotalHours } else { 99999 }
+                $age = Get-DUBackupAge $lastOk.Time $Settings $Now $max; $h = $age.Hours
                 $amp = 'Grün'; $rec = ''
-                if ($last.Result -eq 'Failed' -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzte AIP-Sicherung fehlgeschlagen oder letzte erfolgreiche älter als $max Stunden: Aufgabenprotokoll in der AIP-Konsole prüfen." }
+                if ($last.Result -eq 'Failed' -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzte AIP-Sicherung fehlgeschlagen oder letzte erfolgreiche älter als $max Stunden$(if ($Settings.BackupSkipFreeDays) { " an Arbeitstagen" }): Aufgabenprotokoll in der AIP-Konsole prüfen." }
                 elseif ($last.Result -eq 'Warning') { $amp = 'Gelb'; $rec = 'Letzte Sicherung mit Warnung: Details im Aufgabenprotokoll der AIP-Konsole.' }
-                & $R 'B09' $nm $amp "letztes Ereignis $(([datetime]$last.Time).ToString('dd.MM.yyyy HH:mm')): $($last.Result)$(if ($lastOk) { ", letzte erfolgreiche $(([datetime]$lastOk.Time).ToString('dd.MM.yyyy HH:mm'))" } else { ', keine erfolgreiche in 31 Tagen' })" $rec $script:DUMonDocs.Aip
+                & $R 'B09' $nm $amp "letztes Ereignis $(([datetime]$last.Time).ToString('dd.MM.yyyy HH:mm')): $($last.Result)$(if ($lastOk) { ", letzte erfolgreiche $(([datetime]$lastOk.Time).ToString('dd.MM.yyyy HH:mm'))$($age.Note)" } else { ', keine erfolgreiche in 31 Tagen' })" $rec $script:DUMonDocs.Aip
             }
         }
         foreach ($fh in @($d.FileHistory)) {
-            $found = $true; $h = 99999; try { if ($fh.Last) { $h = [int]($Now - [datetime]$fh.Last).TotalHours } } catch { }
+            $found = $true; $age = Get-DUBackupAge $fh.Last $Settings $Now $max; $h = $age.Hours
             $amp = 'Grün'; $rec = ''
             if ($fh.Enabled -eq $false) { $amp = 'Gelb'; $rec = 'Dateiversionsverlauf ist eingerichtet, aber ausgeschaltet: in der Systemsteuerung wieder einschalten.' }
             elseif ($h -gt [math]::Max($max, 7 * 24)) { $amp = 'Rot'; $rec = 'Letzte Sicherung des Dateiversionsverlaufs älter als 7 Tage: Sicherungslaufwerk angeschlossen? Systemsteuerung > Dateiversionsverlauf prüfen.' }
-            elseif ($h -gt $max) { $amp = 'Gelb'; $rec = "Letzte Sicherung älter als $max Stunden: Sicherungslaufwerk regelmäßig anschließen." }
-            & $R 'B06' "Dateiversionsverlauf ($($fh.User))" $amp "Ziel $(if ($fh.Target) { $fh.Target } else { '?' }), letzte Sicherung $(if ($fh.Last) { ([datetime]$fh.Last).ToString('dd.MM.yyyy HH:mm') } else { 'keine' })" $rec $script:DUMonDocs.FileHistory
+            elseif ($h -gt $max) { $amp = 'Gelb'; $rec = "Letzte Sicherung älter als $max Stunden$(if ($Settings.BackupSkipFreeDays) { " an Arbeitstagen" }): Sicherungslaufwerk regelmäßig anschließen." }
+            & $R 'B06' "Dateiversionsverlauf ($($fh.User))" $amp "Ziel $(if ($fh.Target) { $fh.Target } else { '?' }), letzte Sicherung $(if ($fh.Last) { ([datetime]$fh.Last).ToString('dd.MM.yyyy HH:mm') + $age.Note } else { 'keine' })" $rec $script:DUMonDocs.FileHistory
         }
         if ($d.ClientBackup -and $d.ClientBackup.LastTime) {
-            $found = $true; $ls = $d.ClientBackup.LastSuccess; $h = if ($ls) { [int]($Now - [datetime]$ls).TotalHours } else { 99999 }
+            $found = $true; $ls = $d.ClientBackup.LastSuccess; $h = (Get-DUBackupAge $ls $Settings $Now $max).Hours
             $amp = 'Grün'; $rec = ''
             if ($h -gt [math]::Max($max, 7 * 24)) { $amp = 'Rot'; $rec = 'Letzte erfolgreiche Sicherung ("Sichern und Wiederherstellen") älter als 7 Tage: Zeitplan und Sicherungslaufwerk prüfen.' }
             elseif (-not $d.ClientBackup.LastOk) { $amp = 'Gelb'; $rec = 'Letzter Lauf fehlgeschlagen: Ereignisprotokoll Microsoft-Windows-Backup prüfen.' }
@@ -457,7 +509,7 @@ function Get-DUBackupFindings {
         if (@($d.OneDrive).Count) { & $R 'B08' 'OneDrive-Ordnersicherung' 'Info' "Desktop/Dokumente/Bilder werden mit OneDrive synchronisiert: $(@($d.OneDrive) -join ', ')" 'Synchronisation ist keine vollständige Sicherung (Löschungen/Verschlüsselung werden mit übertragen) - zusätzlich eine Sicherung auf ein getrenntes Laufwerk einrichten.' $script:DUMonDocs.WinBackup }
         if (@($d.Other).Count) { $found = $true; & $R 'B03' 'Andere Sicherungssoftware' 'Info' (@($d.Other) -join ', ') 'Ergebnis in der jeweiligen Konsole prüfen (DomainUpdate wertet Windows Server-Sicherung, Veeam und ActiveImage Protector aus).' '' }
         foreach ($sh in @($d.Shadows)) {
-            $h = 99999; try { $h = [int]($Now - [datetime]$sh.Last).TotalHours } catch { }
+            $h = (Get-DUBackupAge $sh.Last $Settings $Now ([int]$Settings.ShadowMaxHours)).Hours
             $amp = 'Grün'; $rec = ''; if ($h -gt [int]$Settings.ShadowMaxHours) { $amp = 'Gelb'; $rec = "Letzte Schattenkopie älter als $($Settings.ShadowMaxHours) Stunden: Zeitplan der Schattenkopien (Vorgängerversionen) prüfen." }
             & $R 'B04' "Schattenkopien $($sh.Volume)" $amp "$($sh.Count) Kopien, letzte $(try { ([datetime]$sh.Last).ToString('dd.MM.yyyy HH:mm') } catch { '?' })" $rec $script:DUMonDocs.Vss
         }
@@ -471,7 +523,7 @@ function Get-DUBackupFindings {
                 $e = @(Get-DUVmBackupEvent $x @([string]$d.Name, [string]$d.Vm.VmName))[0]
                 if ($e -and (-not $best -or [datetime]$e.Time -gt [datetime]$best.Ev.Time)) { $best = @{ Ev = $e; From = $x } }
             }
-            if ($best -and (-not $hn -or ($best.Ev.Result -ne 'Failed' -and ($Now - [datetime]$best.Ev.Time).TotalHours -le $max))) { $hn = [string]$best.From.Name; $src = $best.From }
+            if ($best -and (-not $hn -or ($best.Ev.Result -ne 'Failed' -and (Get-DUBackupAge $best.Ev.Time $Settings $Now $max).Hours -le $max))) { $hn = [string]$best.From.Name; $src = $best.From }
         }
         if ($hn) { Get-DUHostBackupFinding -Entry $d -HostName $hn -HostData $src -Settings $Settings -Now $Now }
         elseif (-not $found) {
