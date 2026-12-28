@@ -61,7 +61,7 @@ DomainUpdate\
 │  ├─ Gruppen.cmd                    Gruppen anzeigen/anlegen/kopieren, Mitglieder pflegen, Gruppen übertragen
 │  └─ Persoenliche-Laufwerke.cmd     Freigabe Home$ / Umleitung$ einrichten, Basisordner anlegen, Ordnerumleitung
 ├─ Geraete-Hygiene\  Geraete-Pruefung.cmd, Geraete-Korrektur.cmd, Temp-Leeren.cmd, LAPS-Einrichten.cmd, Netzwerkgeraete-Pruefung.cmd, Treiber-BIOS.cmd
-├─ Ueberwachung\    Ueberwachung.cmd (offene Updates nach KEV/EPSS, Zertifikate, Datensicherung), Loganalyse.cmd, Angriffspruefung.cmd, DHCP-DNS-Konto.cmd, Freigaben-Pruefung.cmd, Sicherheitsbericht.cmd, Host-Sicherung.cmd (auf dem Hyper-V-Host starten), AD-Sicherung.cmd (regelmäßige AD-Kopie)
+├─ Ueberwachung\    Ueberwachung.cmd (offene Updates nach KEV/EPSS, Zertifikate, Datensicherung), Loganalyse.cmd, Angriffspruefung.cmd, DHCP-DNS-Konto.cmd, Freigaben-Pruefung.cmd, Sicherheitsbericht.cmd, Host-Sicherung.cmd (auf dem Hyper-V-Host starten), AD-Sicherung.cmd (regelmäßige AD-Kopie), AD-Wiederherstellung.cmd (einzelne Dinge daraus zurückholen)
 ├─ AD-Hygiene\
 │  ├─ AD-Pruefung.cmd                AD-Prüfung mit Ampel + Bericht (ändert nichts)
 │  ├─ AD-Korrektur.cmd               Korrektur zu einem Prüfpunkt (Vorschau, Rückfrage, Sicherung)
@@ -596,6 +596,29 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.11.0: einzelne Dinge aus der AD-Kopie zurückholen
+
+- Menü *Prüfen und Überwachen → AD-Kopie: einzelne Dinge zurückholen* oder `Ueberwachung\AD-Wiederherstellung.cmd`. Ablauf: Kopie wählen, mit dem heutigen Stand vergleichen (ändert nichts), auswählen, Vorschau, Rückfrage.
+
+| Bereich | Was zurückkommt | Grenzen |
+|---|---|---|
+| Gruppenrichtlinien | gelöschte samt Verknüpfungen, geänderte mit allen Einstellungen | Reihenfolge der Verknüpfungen danach prüfen |
+| DNS | fehlende Zonen, fehlende und geänderte feste Einträge | dynamische Einträge tragen die Computer selbst ein; mehrteilige TXT-Einträge nur zum Nachsehen |
+| Benutzer, Gruppen, Computer, OUs, Kontakte | gelöschte mit ihrer alten Kennung (SID), Angaben, Mitgliedschaften; geänderte Angaben einzeln | nur bis zum Ende der Löschfrist des AD (meist 180 Tage); eine OU kommt ohne Inhalt, die Objekte darin mit auswählen |
+| Anmeldeskripte | Dateien in NETLOGON | |
+
+- **AD-Papierkorb einschalten.** War er beim Löschen aus, hat ein zurückgeholter Benutzer kein Kennwort und bleibt deaktiviert, bis eines gesetzt ist. Ein Computer muss dann neu in die Domäne.
+- Bei vorhandenen Gruppen werden fehlende Mitglieder nur ergänzt, nie welche entfernt. Vor jeder Änderung an Vorhandenem wird der bisherige Stand auf dem Domänencontroller gesichert (`C:\ProgramData\WinDomainToolkit-ADVorher`).
+- **Geht nicht:** eine Domäne ohne laufenden Domänencontroller wiederherstellen, Kennwörter zurückholen, geänderte Rechte an Objekten zurücksetzen. Fallen alle Domänencontroller aus, braucht es deren Abbild- oder Systemstatus-Sicherung.
+- Einrichten im Menü fragt jetzt auch nach der **Anzahl der Kopien** und schlägt die bisherigen Werte vor.
+- **Datensicherung:** Findet die Prüfung für einen Domänencontroller keine andere Sicherung, weder auf ihm noch auf seinem Host, zählt eine aktuelle AD-Kopie als Datensicherung („Datensicherung: nur AD-Kopie“). Das gilt nur für den Domänencontroller, von dem die Kopie stammt. Eine andere Sicherung, die fehlschlägt oder zu alt ist, bleibt rot.
+
+```powershell
+$k = (Get-DUAdBackupCopy)[0].Kopie                                    # neueste Kopie
+Get-DUAdBackupItem -Copy $k -Area Objekt -Filter Meier                # vergleichen: Gpo, Dns, Objekt oder Skript
+Get-DUAdBackupItem -Copy $k -Area Gpo | Out-GridView -PassThru | Restore-DUAdBackupItem -Copy $k -Area Gpo
+```
+
 ## Neu in v5.10.0: regelmäßige AD-Kopie ohne Windows-Sicherung
 
 - Menü *Prüfen und Überwachen → AD-Kopie* oder `Ueberwachung\AD-Sicherung.cmd`: legt auf einem Domänencontroller eine Aufgabe an, die alle 7 Tage (einstellbar, höchstens 14) das Active Directory kopiert. Schlägt eine Kopie fehl, folgt am nächsten Tag der nächste Versuch. Aufbewahrt werden die letzten 8 Kopien.
@@ -603,7 +626,7 @@ Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Absc
 - **Ziel:** lokaler Ordner auf dem Domänencontroller (wird als `AD-Sicherung$` nur für Administratoren freigegeben) oder eine Freigabe im Netz. Dort braucht das Computerkonto des Domänencontrollers Vollzugriff, in der Freigabe und auf dem Ordner.
 - **Vertraulich:** Die Kopie enthält die Kennwort-Hashes der ganzen Domäne. Zugriff bekommen nur SYSTEM und Administratoren. Lässt sich das am Ziel nicht einstellen, bricht der Lauf ab. Virenschutz mit Verhaltenserkennung kann `ntdsutil` melden.
 - **Grenzen:** Hilft beim Nachsehen alter Stände, bei gelöschten Gruppenrichtlinien und beim Aufsetzen eines weiteren Domänencontrollers. Fallen **alle** Domänencontroller aus, braucht es eine Abbild- oder Systemstatus-Sicherung.
-- Die Prüfung der Datensicherung zeigt die Kopie als eigene Zeile (B11): Rot, wenn die letzte älter als 14 Tage ist oder ihr Ordner fehlt. Sie zählt nicht als Sicherung des Servers.
+- Die Prüfung der Datensicherung zeigt die Kopie als eigene Zeile (B11): Rot, wenn die letzte älter als 14 Tage ist oder ihr Ordner fehlt. Ab v5.11 zählt sie als Datensicherung des Domänencontrollers, wenn es keine andere gibt.
 
 ```powershell
 Set-DUAdBackup -Path D:\AD-Sicherung -Days 7 -Keep 8 -WhatIf   # ohne -WhatIf mit Rückfrage, -Now sofort, -Remove entfernt die Aufgabe
