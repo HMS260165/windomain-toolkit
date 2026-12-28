@@ -308,6 +308,7 @@ namespace DUGui34 {
         <Separator/>
         <MenuItem Name="MnuCerts" Header="Ablaufende Zertifikate …"/>
         <MenuItem Name="MnuBackup" Header="Datensicherung (Windows Server-Sicherung, Veeam, Schattenkopien) …"/>
+        <MenuItem Name="MnuAdBackup" Header="AD-Kopie: regelmäßig sichern ohne Windows-Sicherung …"/>
         <MenuItem Name="GrpLog" Header="Loganalyse (Ereignisprotokolle)">
           <MenuItem Name="MnuLogAnalysis" Header="Analysieren (angehakte oder alle Computer) …"/>
           <MenuItem Name="MnuLogLast" Header="Letztes Ergebnis anzeigen"/>
@@ -4394,6 +4395,33 @@ function Start-MonReport {
 $ui.MnuVulnOverview.Add_Click({ try { Start-VulnOverview } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuCerts.Add_Click({ try { Start-CertCheck } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuBackup.Add_Click({ try { Start-BackupCheck } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
+# AD-Kopie (v5.10)
+function Start-AdBackup {
+    Start-Detached -Command 'Get-DUAdBackup' -Params @{} -Label 'AD-Kopie: Stand der Domänencontroller …' -OnDone { param($out) if ($script:lastDetachedError) { return }
+        $script:adbRows = @($out | Where-Object { $_.Computer } | ForEach-Object { [pscustomobject]@{ Ampel = $(if (-not $_.Ok -or $_.Ergebnis -match 'fehlgeschlagen') { 'Gelb' } elseif ($_.Ergebnis -like 'Ziel *') { 'Grün' } else { 'Info' }); Computer = $_.Computer; Ergebnis = $_.Ergebnis } })
+        Show-ActionGrid 'AD-Kopie der Domänencontroller' { @($script:adbRows) } @('@Ampel=Status', 'Computer', 'Ergebnis') @(
+            @{ Label = 'Einrichten …'; Icon = 0xE74E; NeedSel = $true; Act = { param($s)
+                $pc = [string]@($s)[0].Computer
+                $v = Show-Input "Wohin auf ${pc}?`n`nLokaler Ordner, z. B. D:\AD-Sicherung (wird als AD-Sicherung$ nur für Administratoren freigegeben), oder Freigabe, z. B. \\SERVER01\AD-Sicherung (das Computerkonto $pc$ braucht dort Vollzugriff).`n`nLeer = bisheriges Ziel, beim ersten Mal ein zweites Laufwerk, sonst C:." 'AD-Kopie: Ziel' ''
+                if ($null -eq $v) { return }
+                $t = Show-Input 'Alle wie viele Tage eine neue Kopie (1 bis 14)? Schlägt eine fehl, folgt am nächsten Tag der nächste Versuch.' 'AD-Kopie: Abstand' '7'
+                if (-not $t) { return }
+                if ($t -notmatch '^\d{1,2}$' -or [int]$t -lt 1 -or [int]$t -gt 14) { [System.Windows.MessageBox]::Show('Bitte eine Zahl von 1 bis 14 eingeben.', 'AD-Kopie') | Out-Null; return }
+                if ([System.Windows.MessageBox]::Show("${pc}: alle $t Tage eine AD-Kopie nach $(if ($v.Trim()) { $v.Trim() } else { 'dem vorgeschlagenen Ziel' })?`n`nDie letzten 8 Kopien bleiben. Die erste entsteht sofort. Sie enthalten die Kennwort-Hashes der Domäne, Zugriff haben nur Administratoren.", 'AD-Kopie einrichten', 'YesNo', 'Warning', 'No') -ne 'Yes') { return }
+                Start-AdBackupChange @{ ComputerName = $pc; Path = $v.Trim(); Days = [int]$t } 'richte die AD-Kopie ein und lege die erste an' } }
+            @{ Label = 'Jetzt kopieren'; Icon = 0xE768; NeedSel = $true; Act = { param($s) Start-AdBackupChange @{ ComputerName = [string]@($s)[0].Computer; Now = $true } 'lege eine AD-Kopie an' } }
+            @{ Label = 'Entfernen …'; Icon = 0xE74D; NeedSel = $true; Act = { param($s) $pc = [string]@($s)[0].Computer
+                if ([System.Windows.MessageBox]::Show("${pc}: Aufgabe der AD-Kopie entfernen?`n`nVorhandene Kopien bleiben liegen.", 'AD-Kopie', 'YesNo', 'Question', 'No') -eq 'Yes') { Start-AdBackupChange @{ ComputerName = $pc; Remove = $true } 'entferne die Aufgabe der AD-Kopie' } } }
+            @{ Label = 'Neu prüfen'; Icon = 0xE72C; NoMenu = $true; Act = { param($s) Start-AdBackup } }
+        ) 'Zusätzliche Kopie von AD-Datenbank, SYSVOL, Gruppenrichtlinien und DNS-Zonen. Ein Domänencontroller genügt. Zum Nachsehen, für einzelne Gruppenrichtlinien und für einen weiteren Domänencontroller. Ersetzt keine Abbildsicherung: Fallen alle Domänencontroller aus, hilft nur diese.' { param($r) "$($r.Computer)`n$($r.Ergebnis)" } }
+}
+function Start-AdBackupChange([hashtable]$P, [string]$Text) {
+    $P.Confirm = $false
+    Start-Detached -Command 'Set-DUAdBackup' -Params $P -Label "$($P.ComputerName): $Text (dauert einige Minuten) …" -OnDone { param($out)
+        $r = @($out | Where-Object { $_.Ergebnis })[0]
+        if ($r) { [System.Windows.MessageBox]::Show("$($r.Computer): $($r.Ergebnis)", 'AD-Kopie', 'OK', $(if ($r.Ok) { 'Information' } else { 'Error' })) | Out-Null } }
+}
+$ui.MnuAdBackup.Add_Click({ try { Start-AdBackup } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 $ui.MnuMonReport.Add_Click({ try { Start-MonReport } catch { Add-Log "FEHLER: $(Get-ErrText $_)" } })
 # ------------------------------ Loganalyse (v5.7) ------------------------------
 function Get-LogTargets {
@@ -5110,7 +5138,7 @@ $subIcons = @{
     BtnRGpo = 0xE8D7; BtnRRemote = 0xE703; BtnRLocal = 0xE7F4; MnuMgmtIP = 0xE774
     MnuCacheInit = 0xE710; MnuCacheStatus = 0xEDA2; MnuCacheOpen = 0xE838
     MnuKev = 0xE72C; MnuVulnInfo = 0xE946; MnuGmsa = 0xE77B; MnuSign = 0xE8D7; MnuHttps = 0xE72E
-    MnuIntrusion = 0xE7BA; MnuDhcpDns = 0xE968; MnuReadme = 0xE897; MnuAbout = 0xE946; MnuSelfUpdate = 0xE895; MnuSelfUpdateUndo = 0xE7A7; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuApprovals = 0xE8FB; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuLogAnalysis = 0xE9D9; MnuLogLast = 0xE81C; MnuLogSearch = 0xE721; MnuLogReport = 0xE8A5; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E; MnuClientCheck = 0xE9D9; MnuClientCheckLast = 0xE81C; MnuWorkerGpo = 0xE7C3
+    MnuIntrusion = 0xE7BA; MnuDhcpDns = 0xE968; MnuAdBackup = 0xE74E; MnuReadme = 0xE897; MnuAbout = 0xE946; MnuSelfUpdate = 0xE895; MnuSelfUpdateUndo = 0xE7A7; MnuRsatLocal = 0xE896; MnuRsatRemote = 0xE703; MnuForeign = 0xE8D7; MnuForeignList = 0xE77B; MnuSetupFolder = 0xE838; MnuGpo = 0xE7C3; MnuPwd = 0xE8D7; MnuDrives = 0xEDA2; MnuPolicyReport = 0xE8A5; MnuGpoBackups = 0xE777; MnuUsers = 0xE77B; MnuGroups = 0xE902; MnuHomeShare = 0xE8B7; MnuRedirect = 0xE8DE; MnuPrinters = 0xE749; MnuPrinterMaps = 0xE7C3; MnuPrinterReport = 0xE8A5; MnuPrnHealth = 0xE9D9; MnuPrnHealthLast = 0xE81C; MnuPrnHealthReport = 0xE8A5; MnuAdHealth = 0xE9D9; MnuAdHealthLast = 0xE81C; MnuAdHealthReport = 0xE8A5; MnuDevHealth = 0xE7F8; MnuDevHealthLast = 0xE81C; MnuDevHealthReport = 0xE8A5; MnuLaps = 0xE72E; MnuLapsStatus = 0xE8D7; MnuLocalAdmin = 0xE77B; MnuNetDev = 0xE968; MnuNetDevLast = 0xE81C; MnuNetDevReport = 0xE8A5; MnuDrivers = 0xE950; MnuVulnOverview = 0xE7BA; MnuApprovals = 0xE8FB; MnuCerts = 0xEB95; MnuBackup = 0xE777; MnuLogAnalysis = 0xE9D9; MnuLogLast = 0xE81C; MnuLogSearch = 0xE721; MnuLogReport = 0xE8A5; MnuMonReport = 0xE8A5; MnuInactive = 0xE77B; MnuShares = 0xE8B7; MnuSecMonthly = 0xE8A5; MnuSecSchedule = 0xE787; MnuNetMap = 0xE968; MnuGpoBaseline = 0xE72E; MnuClientCheck = 0xE9D9; MnuClientCheckLast = 0xE81C; MnuWorkerGpo = 0xE7C3
 }
 try {
     foreach ($top in @($ui.MainMenu.Items)) {
@@ -5366,7 +5394,7 @@ function Set-LokalMode {
             'MnuUsers', 'MnuGroups', 'MnuInactive', 'MnuHomeShare', 'MnuRedirect',
             'MnuGpo', 'MnuPwd', 'MnuDrives', 'MnuPrinterMaps', 'MnuGpoBaseline', 'MnuPolicyReport', 'MnuGpoBackups',
             'MnuPrinters', 'MnuPrinterReport', 'MnuPrnHealth', 'MnuPrnHealthLast', 'MnuPrnHealthReport',
-            'GrpAd', 'MnuDhcpDns', 'MnuShares', 'MnuSecMonthly', 'MnuSecSchedule', 'MnuResetCache',
+            'GrpAd', 'MnuDhcpDns', 'MnuAdBackup', 'MnuShares', 'MnuSecMonthly', 'MnuSecSchedule', 'MnuResetCache',
             'TabAuto', 'TabDomain', 'PnlOU', 'ChkWol', 'ChkCache', 'ChkRebootSrv'
     foreach ($n in $hide) { if ($ui[$n]) { $ui[$n].Visibility = 'Collapsed' } }
     foreach ($n in 'MnuLUsers', 'MnuLPwd', 'MnuLBaseline', 'MnuLPrinters', 'MnuWuHealth', 'MnuLSchedule', 'ChkDrivers') { if ($ui[$n]) { $ui[$n].Visibility = 'Visible' } }

@@ -61,7 +61,7 @@ DomainUpdate\
 │  ├─ Gruppen.cmd                    Gruppen anzeigen/anlegen/kopieren, Mitglieder pflegen, Gruppen übertragen
 │  └─ Persoenliche-Laufwerke.cmd     Freigabe Home$ / Umleitung$ einrichten, Basisordner anlegen, Ordnerumleitung
 ├─ Geraete-Hygiene\  Geraete-Pruefung.cmd, Geraete-Korrektur.cmd, Temp-Leeren.cmd, LAPS-Einrichten.cmd, Netzwerkgeraete-Pruefung.cmd, Treiber-BIOS.cmd
-├─ Ueberwachung\    Ueberwachung.cmd (offene Updates nach KEV/EPSS, Zertifikate, Datensicherung), Loganalyse.cmd, Angriffspruefung.cmd, DHCP-DNS-Konto.cmd, Freigaben-Pruefung.cmd, Sicherheitsbericht.cmd, Host-Sicherung.cmd (auf dem Hyper-V-Host starten)
+├─ Ueberwachung\    Ueberwachung.cmd (offene Updates nach KEV/EPSS, Zertifikate, Datensicherung), Loganalyse.cmd, Angriffspruefung.cmd, DHCP-DNS-Konto.cmd, Freigaben-Pruefung.cmd, Sicherheitsbericht.cmd, Host-Sicherung.cmd (auf dem Hyper-V-Host starten), AD-Sicherung.cmd (regelmäßige AD-Kopie)
 ├─ AD-Hygiene\
 │  ├─ AD-Pruefung.cmd                AD-Prüfung mit Ampel + Bericht (ändert nichts)
 │  ├─ AD-Korrektur.cmd               Korrektur zu einem Prüfpunkt (Vorschau, Rückfrage, Sicherung)
@@ -595,6 +595,20 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 **Lokales Admin-Konto WS_Admin**: Empfohlen ist **Windows LAPS** (Menü *Sicherheit → WS_Admin per Windows LAPS einrichten* bzw. `LAPS-Einrichten.cmd`). Das Tool erweitert auf Wunsch einmalig das AD-Schema (nicht rückgängig zu machen, Schema-Admins), gibt den Computern der gewählten OUs das Recht, ihr Kennwort ins AD zu schreiben, und legt die GPO *DomainUpdate - LAPS* an (Sicherung im AD verschlüsselt, Wechsel alle 30 Tage, 16 Zeichen, nach Benutzung neu setzen und abmelden). Auf Windows 11 24H2 und Server 2025 legt Windows das Konto **WS_Admin selbst an** und verwaltet es (automatische Kontoverwaltung). Kennwort anzeigen bzw. sofort neu setzen: *LAPS: Stand / Kennwort anzeigen* – Kennwörter werden nie protokolliert. Ohne LAPS gibt es als Notlösung *lokales Konto WS_Admin anlegen* (eigenes Zufallskennwort je Gerät, nur einmal angezeigt, nicht gespeichert).
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
+
+## Neu in v5.10.0: regelmäßige AD-Kopie ohne Windows-Sicherung
+
+- Menü *Prüfen und Überwachen → AD-Kopie* oder `Ueberwachung\AD-Sicherung.cmd`: legt auf einem Domänencontroller eine Aufgabe an, die alle 7 Tage (einstellbar, höchstens 14) das Active Directory kopiert. Schlägt eine Kopie fehl, folgt am nächsten Tag der nächste Versuch. Aufbewahrt werden die letzten 8 Kopien.
+- **Inhalt:** AD-Datenbank, Registrierung und SYSVOL (`ntdsutil`, „Installieren von Medium“), alle Gruppenrichtlinien einzeln, DNS-Zonen als Text, `LIES-MICH.txt` mit der Anleitung zur Wiederherstellung. Die Datenbank wird nach jeder Kopie geprüft.
+- **Ziel:** lokaler Ordner auf dem Domänencontroller (wird als `AD-Sicherung$` nur für Administratoren freigegeben) oder eine Freigabe im Netz. Dort braucht das Computerkonto des Domänencontrollers Vollzugriff, in der Freigabe und auf dem Ordner.
+- **Vertraulich:** Die Kopie enthält die Kennwort-Hashes der ganzen Domäne. Zugriff bekommen nur SYSTEM und Administratoren. Lässt sich das am Ziel nicht einstellen, bricht der Lauf ab. Virenschutz mit Verhaltenserkennung kann `ntdsutil` melden.
+- **Grenzen:** Hilft beim Nachsehen alter Stände, bei gelöschten Gruppenrichtlinien und beim Aufsetzen eines weiteren Domänencontrollers. Fallen **alle** Domänencontroller aus, braucht es eine Abbild- oder Systemstatus-Sicherung.
+- Die Prüfung der Datensicherung zeigt die Kopie als eigene Zeile (B11): Rot, wenn die letzte älter als 14 Tage ist oder ihr Ordner fehlt. Sie zählt nicht als Sicherung des Servers.
+
+```powershell
+Set-DUAdBackup -Path D:\AD-Sicherung -Days 7 -Keep 8 -WhatIf   # ohne -WhatIf mit Rückfrage, -Now sofort, -Remove entfernt die Aufgabe
+Get-DUAdBackup | Format-List
+```
 
 ## Neu in v5.9.3: Datensicherung ohne Wochenenden und Feiertage
 
