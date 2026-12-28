@@ -1,6 +1,6 @@
 ﻿@{
     RootModule        = 'DomainUpdate.psm1'
-    ModuleVersion     = '5.10.0'
+    ModuleVersion     = '5.11.0'
     GUID              = '3f6c2a9e-8d41-4b7a-9c1e-5a2d7e0b4f13'
     Author            = 'Sachverständigenbüro Schulte'
     CompanyName       = 'Sachverständigenbüro Schulte'
@@ -32,7 +32,7 @@
                           'Get-DUEdition', 'Test-DULocalBaseline', 'Set-DULocalBaseline', 'Restore-DULocalBaseline', 'Get-DULocalPasswordPolicy', 'Test-DULocalPasswordPolicy', 'Set-DULocalPasswordPolicy', 'Restore-DULocalPasswordPolicy', 'Get-DULocalAccount', 'New-DULocalAccount', 'Set-DULocalAccountEnabled', 'Set-DULocalAdminMembership', 'Reset-DULocalAccountPassword', 'Remove-DULocalAccount', 'Get-DULocalPrinter', 'Remove-DULocalPrinter', 'Clear-DULocalPrintQueue', 'Remove-DULocalUnusedPrinterDriver', 'Get-DUWindowsUpdateHealth', 'Repair-DUWindowsUpdate', 'Register-DULocalUpdateSchedule', 'Get-DULocalUpdateSchedule', 'Unregister-DULocalUpdateSchedule', 'Start-DULocalUpdateSchedule',
                           'Get-DUSelfUpdate', 'Install-DUSelfUpdate', 'Restore-DUSelfUpdate', 'Get-DUSelfUpdateBackup', 'Set-DUSelfUpdateSkip', 'Test-DUSelfUpdateDue', 'Get-DUSelfUpdateNotice',
                           'Get-DULogAnalysis', 'Get-DULogAnalysisFindings', 'Get-DULogAnalysisSettings', 'Get-DULogRule', 'Search-DUEventLog', 'Export-DULogAnalysisReport',
-                          'Get-DUIntrusionCheck', 'Get-DUDhcpDnsCheck', 'Set-DUDhcpDnsAccount', 'Get-DUAdBackup', 'Set-DUAdBackup')
+                          'Get-DUIntrusionCheck', 'Get-DUDhcpDnsCheck', 'Set-DUDhcpDnsAccount', 'Get-DUAdBackup', 'Set-DUAdBackup', 'Get-DUAdBackupCopy', 'Get-DUAdBackupItem', 'Restore-DUAdBackupItem', 'Restore-DUAdBackupInteractive')
     CmdletsToExport   = @()
     VariablesToExport = @()
     AliasesToExport   = @()
