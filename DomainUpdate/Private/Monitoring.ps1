@@ -265,7 +265,7 @@ function Get-DUBackupAge {
 
 # ------------------------------ Datensicherung ------------------------------
 $script:BackupBlock = {
-    $o = [ordered]@{ Name = $env:COMPUTERNAME; Wsb = $null; Veeam = @(); VeeamSvc = @(); Shadows = @(); Other = @(); Wbadmin = ''; FileHistory = @(); ClientBackup = $null; OneDrive = @(); Aip = $null; Vm = $null }
+    $o = [ordered]@{ Name = $env:COMPUTERNAME; Wsb = $null; Veeam = @(); VeeamSvc = @(); Shadows = @(); Other = @(); Wbadmin = ''; FileHistory = @(); ClientBackup = $null; OneDrive = @(); Aip = $null; Vm = $null; AdCopy = $null }
     # Virtuelle Maschine (ab v5.9.2): Hyper-V trägt den Namen des Hosts in die Registry der VM ein (Datenaustausch), VMware u. a. nicht
     try {
         $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction Stop; $mm = "$($cs.Manufacturer) $($cs.Model)"
@@ -283,6 +283,18 @@ $script:BackupBlock = {
             $o.Wsb = [pscustomobject]@{ LastSuccess = $s.LastSuccessfulBackupTime; LastResult = [string]$s.LastBackupResultHR; LastTime = $s.LastBackupTime; Next = $s.NextBackupTime; Versions = [int]$s.NumberOfVersions; Detailed = [string]$s.DetailedMessage }
         }
     } catch { $o.Wbadmin = $_.Exception.Message }
+    # Eigene AD-Kopie auf Domänencontrollern (ab v5.10, AdSicherung.ps1)
+    try {
+        $ad = Join-Path $env:ProgramData 'WinDomainToolkit-ADSicherung'
+        if (Test-Path -LiteralPath (Join-Path $ad 'einstellungen.json')) {
+            $st = $null; $sf = Join-Path $ad 'stand.json'; if (Test-Path -LiteralPath $sf) { $st = [IO.File]::ReadAllText($sf) | ConvertFrom-Json }
+            $cf = [IO.File]::ReadAllText((Join-Path $ad 'einstellungen.json')) | ConvertFrom-Json
+            $utc = { param($x) if ($x -is [datetime]) { $x.ToLocalTime() } elseif ($x) { [datetime]::Parse([string]$x, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::RoundtripKind).ToLocalTime() } }
+            $dir = if ($st) { [string]$st.Ordner } else { '' }
+            $o.AdCopy = [pscustomobject]@{ Target = [string]$cf.Ziel; Days = [int]$cf.Tage; Since = (& $utc $cf.Seit); Last = $(if ($st) { & $utc $st.Erfolg }); Tried = $(if ($st) { & $utc $st.Versuch }); Ok = [bool]($st -and $st.Ok)
+                                           Text = $(if ($st) { [string]$st.Text } else { '' }); Folder = $dir; Missing = [bool]($dir -and -not $dir.StartsWith('\\') -and -not (Test-Path -LiteralPath $dir)) }
+        }
+    } catch { }
     foreach ($ln in @('Veeam Agent', 'Veeam Backup')) {
         try {
             foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = $ln; Id = 190 } -MaxEvents 10 -ErrorAction Stop)) {
@@ -512,6 +524,15 @@ function Get-DUBackupFindings {
             $h = (Get-DUBackupAge $sh.Last $Settings $Now ([int]$Settings.ShadowMaxHours)).Hours
             $amp = 'Grün'; $rec = ''; if ($h -gt [int]$Settings.ShadowMaxHours) { $amp = 'Gelb'; $rec = "Letzte Schattenkopie älter als $($Settings.ShadowMaxHours) Stunden: Zeitplan der Schattenkopien (Vorgängerversionen) prüfen." }
             & $R 'B04' "Schattenkopien $($sh.Volume)" $amp "$($sh.Count) Kopien, letzte $(try { ([datetime]$sh.Last).ToString('dd.MM.yyyy HH:mm') } catch { '?' })" $rec $script:DUMonDocs.Vss
+        }
+        if ($d.PSObject.Properties['AdCopy'] -and $d.AdCopy) {
+            # Zusätzliche AD-Kopie: zählt bewusst nicht als Sicherung des Servers ($found bleibt). Feste Obergrenze 14 Tage, Wochenenden zählen mit.
+            $c = $d.AdCopy; $days = if ($c.Last) { ($Now - [datetime]$c.Last).TotalDays } else { 9999 }
+            $amp = 'Grün'; $rec = ''
+            if ($c.Missing) { $amp = 'Rot'; $rec = "Der Ordner der letzten Kopie fehlt: $($c.Folder). Neue Kopie anlegen: Ueberwachung\AD-Sicherung.cmd, Auswahl J." }
+            elseif ($days -gt 14 -and -not (-not $c.Tried -and $c.Since -and ($Now - [datetime]$c.Since).TotalDays -lt 1)) { $amp = 'Rot'; $rec = 'Keine AD-Kopie aus den letzten 14 Tagen: Aufgabe WinDomainToolkit-ADSicherung auf diesem Server prüfen, dann Ueberwachung\AD-Sicherung.cmd, Auswahl J.' }
+            elseif (-not $c.Ok -or $days -gt [int]$c.Days + 2) { $amp = 'Gelb'; $rec = 'Letzter Versuch fehlgeschlagen, überfällig oder noch nicht gelaufen. Die Aufgabe versucht es täglich erneut.' }
+            & $R 'B11' 'AD-Kopie (zusätzlich)' $amp "Ziel $($c.Target), letzte erfolgreiche $(if ($c.Last) { ([datetime]$c.Last).ToString('dd.MM.yyyy HH:mm') } else { 'keine' })$(if ($c.Text) { ": $($c.Text)" })" $rec ''
         }
         $hn = ''; $src = $null
         if (-not $found -and -not $NoHost -and $d.PSObject.Properties['Vm'] -and $d.Vm) {
