@@ -265,6 +265,9 @@
         Urls                = @()          # zusätzliche HTTPS-Adressen, z. B. @('mail.firma.de:443', 'portal.firma.de')
         BackupMaxHours      = 26           # Rot, wenn die letzte erfolgreiche Sicherung älter ist
         BackupHost          = ''           # Nur für virtuelle Maschinen, deren Sicherung nicht auf dem eigenen Hyper-V-Host läuft (z. B. VMware): Computer mit der Sicherungssoftware
+        BackupSkipFreeDays  = $true        # Wochenenden und Feiertage zählen beim Alter der Sicherung nicht mit
+        HolidayRegion       = 'NW'         # Bundesland: BW BY BE BB HB HH HE MV NI NW RP SL SN ST SH TH, 'DE' = nur bundesweite Feiertage
+        FreeDays            = @('24.12.', '31.12.')   # weitere freie Tage: 'TT.MM.' jedes Jahr, 'TT.MM.JJJJ' einmalig (z. B. Brückentage, Betriebsferien)
         ShadowMaxHours      = 48           # Gelb, wenn die letzte Schattenkopie älter ist
         RunDays             = 30           # Update-Übersicht: Läufe der letzten x Tage auswerten
     }

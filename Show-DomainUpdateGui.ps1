@@ -4374,8 +4374,16 @@ function Show-BackupGrid {
             if ($v -and $v -notmatch '^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$') { [void][System.Windows.MessageBox]::Show("Kein gültiger Computername: $v", 'Datensicherung', 'OK', 'Warning'); return }
             Set-DUConfigValue -Section Monitoring -Key BackupHost -Value $v -Comment 'Computer mit der Sicherungssoftware für virtuelle Server' -ConfigPath $ui.TxtConfig.Text -Confirm:$false
             Start-BackupCheck } }
+        @{ Label = 'Feiertage …'; Icon = 0xE787; NoMenu = $true; Act = { param($s)
+            $all = 'DE BW BY BE BB HB HH HE MV NI NW RP SL SN ST SH TH' -split ' '
+            $cur = 'NW'; try { $m = (Import-DUConfig -Path $ui.TxtConfig.Text).Monitoring; if ($m -and $m.ContainsKey('HolidayRegion')) { $cur = [string]$m.HolidayRegion } } catch { }
+            $v = Show-Input "Wochenenden und Feiertage zählen beim Alter der Sicherung nicht mit. Welche Feiertage gelten?`n`nBundesland als Kürzel: $(($all | Select-Object -Skip 1) -join ' ')`nDE = nur bundesweite Feiertage`n`nWeitere freie Tage (Brückentage, Betriebsferien) stehen in der Konfiguration unter Monitoring.FreeDays.`n`nGespeichert in der Konfiguration ($($ui.TxtConfig.Text)), vorher Sicherung." 'Feiertage für die Datensicherung' $cur
+            $v = ([string]$v).Trim().ToUpper(); if (-not $v -or $v -eq $cur) { return }
+            if ($v -notin $all) { [void][System.Windows.MessageBox]::Show("Unbekanntes Kürzel: $v", 'Datensicherung', 'OK', 'Warning'); return }
+            Set-DUConfigValue -Section Monitoring -Key HolidayRegion -Value $v -Comment 'Bundesland für Feiertage, DE = nur bundesweite' -ConfigPath $ui.TxtConfig.Text -Confirm:$false
+            Start-BackupCheck } }
         @{ Label = 'Neu prüfen'; Icon = 0xE72C; NoMenu = $true; Act = { param($s) Start-BackupCheck } }
-    ) 'Nur lesen. Rot = letzte erfolgreiche Sicherung älter als 26 Stunden, letzter Lauf fehlgeschlagen oder keine Sicherung erkannt. Virtuelle Server ohne eigene Sicherung werden über ihren Hyper-V-Host bewertet (Zeile "Sicherung über den Host"); Info heißt: Der Host sichert, ob dieser Server enthalten ist, bitte dort einmal nachsehen. Schattenkopien (Vorgängerversionen) sind hilfreich, ersetzen aber keine Sicherung. Andere Sicherungsprogramme werden erkannt, ihr Ergebnis bitte in deren Konsole prüfen. Tipp: Wiederherstellung regelmäßig testen.' { param($r)
+    ) 'Nur lesen. Rot = letzte erfolgreiche Sicherung älter als 26 Stunden (Wochenenden und Feiertage zählen nicht mit), letzter Lauf fehlgeschlagen oder keine Sicherung erkannt. Virtuelle Server ohne eigene Sicherung werden über ihren Hyper-V-Host bewertet (Zeile "Sicherung über den Host"); Info heißt: Der Host sichert, ob dieser Server enthalten ist, bitte dort einmal nachsehen. Schattenkopien (Vorgängerversionen) sind hilfreich, ersetzen aber keine Sicherung. Andere Sicherungsprogramme werden erkannt, ihr Ergebnis bitte in deren Konsole prüfen. Tipp: Wiederherstellung regelmäßig testen.' { param($r)
         "$($r.Computer) - $($r.Pruefung) ($($r.Ampel))`nErgebnis: $($r.Wert)$(if ($r.Empfehlung) { "`nEmpfehlung: $($r.Empfehlung)" })$(if ($r.Doku) { "`nLink: $($r.Doku)" })" }
 }
 function Start-MonReport {
