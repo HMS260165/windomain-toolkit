@@ -596,6 +596,16 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.12.1: Protokoll von ActiveImage Protector richtig auslesen
+
+- **Eigenes Protokoll von AIP:** Die Prüfung liest jetzt zusätzlich die Protokolldateien im Ordner von ActiveImage Protector. Das Windows-Ereignisprotokoll reicht nicht: Ohne besondere Einstellung schreibt AIP dort nur Fehler und Abbrüche hinein, keine Erfolge.
+- **Ergebnis je Auftrag:** Es zählt nur das Ende eines Auftrags (*Task n completed with exit code x*). 0 ist erfolgreich, -2 eine Warnung, alles andere ein Fehler. Der Beginn (*Creating image using*) und der Zusatz *0 (Vorgang erfolgreich)* zählen nicht mehr als Erfolg.
+- **Laufende und wartende Aufträge** sind weder Fehler noch Erfolg und werden höchstens gelb angezeigt. Nach 24 Stunden ohne Ende zählt wieder die letzte fertige Sicherung.
+- **Abgebrochene Sicherungen** (Ereignis 1201, Neustart während der Sicherung) gelten als fehlgeschlagen. Ein fehlgeschlagener Auftrag bleibt rot, auch wenn danach ein anderer Auftrag erfolgreich war.
+- **VMs in Auftragsnamen:** Auch Namen wie `HOST_VM_VM Backup` werden der VM zugeordnet.
+- **Lizenz (B12):** Gelb, wenn die AIP-Lizenz in höchstens 30 Tagen abläuft oder die Online-Aktivierung fehlschlägt, Rot nach dem Ablauf.
+- Hosts mit `Host-Sicherung.cmd`: nach dem Update dort einmal neu ausführen, damit auch der Host die neue Auswertung nutzt.
+
 ## Neu in v5.12.0: Dienste und Aufgaben von Ninite nur noch als Hinweis
 
 - **Loganalyse, neuer Dienst (L18)** und **Angriffsprüfung (E34, E35)**: Stammt die gestartete Datei nachweislich von Ninite, zählt der Eintrag nicht mehr als Gelb oder Rot. Er bleibt als Hinweis sichtbar, in der Loganalyse als Zeile **L87**.

@@ -334,7 +334,7 @@ $script:BackupBlock = {
             Get-ItemProperty -Path $rk -ErrorAction SilentlyContinue | Where-Object { [string]$_.DisplayName -match '(?i)ActiveImage Protector' } })
         $svc = @(Get-Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^Aip' -or $_.DisplayName -match '(?i)ActiveImage' })
         if ($prod -or $svc) {
-            $aip = [ordered]@{ Product = $(if ($prod) { "$($prod[0].DisplayName) $($prod[0].DisplayVersion)".Trim() } else { '' }); Services = @($svc | ForEach-Object { "$($_.DisplayName) ($($_.Status))" }); Running = [bool]@($svc | Where-Object { [string]$_.Status -eq 'Running' }); Events = @() }
+            $aip = [ordered]@{ Product = $(if ($prod) { "$($prod[0].DisplayName) $($prod[0].DisplayVersion)".Trim() } else { '' }); Services = @($svc | ForEach-Object { "$($_.DisplayName) ($($_.Status))" }); Running = [bool]@($svc | Where-Object { [string]$_.Status -eq 'Running' }); Events = @(); Log = @(); LogFile = @() }
             # Quellen ermitteln statt raten: Anbieter im Anwendungsprotokoll und eigene Protokolle mit ActiveImage/Actiphy/Aip im Namen
             $prov = @(); try { $prov = @((Get-WinEvent -ListLog Application -ErrorAction Stop).ProviderNames | Where-Object { $_ -match '(?i)ActiveImage|Actiphy|^Aip' }) } catch { }
             $logs = @(Get-WinEvent -ListLog * -ErrorAction SilentlyContinue | Where-Object { $_.LogName -match '(?i)ActiveImage|Actiphy' -and $_.RecordCount } | ForEach-Object { $_.LogName })
@@ -342,13 +342,40 @@ $script:BackupBlock = {
             if ($prov) { try { $ev += @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = $prov; StartTime = (Get-Date).AddDays(-31) } -MaxEvents 200 -ErrorAction Stop) } catch { } }
             foreach ($l in $logs) { try { $ev += @(Get-WinEvent -FilterHashtable @{ LogName = $l; StartTime = (Get-Date).AddDays(-31) } -MaxEvents 200 -ErrorAction Stop) } catch { } }
             foreach ($e in @($ev | Sort-Object TimeCreated -Descending)) {
-                $m = ([string]$e.Message -replace '\s+', ' ').Trim(); $res = ''
-                if ([int]$e.Level -in 1, 2 -or $m -match '(?i)\bfailed\b|\bfailure\b|fehlgeschlagen') { $res = 'Failed' }
+                $m = (([string]$e.Message -replace '\s+', ' ') -replace '\b0 \([^)]*(erfolgreich|successful)[^)]*\)', '').Trim(); $res = ''
+                if ($m -match '(?i)activation|licen[sc]e|aktivierung|lizenz') { $aip.Log += "$($e.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) $($m.Substring(0, [math]::Min(300, $m.Length)))"; continue }
+                # Laut Actiphy, Quelle "Aip": 1101 = erfolgreich, 1201 = abgebrochen, 1301 = fehlgeschlagen. Ohne besondere Einstellung schreibt AIP nur 1201 und 1301.
+                if ($e.ProviderName -match '(?i)^Aip' -and [int]$e.Id -in 1101, 1201, 1301) { $res = $(if ([int]$e.Id -eq 1101) { 'Success' } else { 'Failed' }) }
+                elseif ($m -match '(?i)creating image using|started task|task \d+ queued|running schedule|stop message|service (\[[^\]]*\] )?(started|stopped)') { continue }   # Beginn, kein Ergebnis
+                elseif ($m -match '(?i)exit code (-?\d+)') { $res = switch ($Matches[1]) { '0' { 'Success' } '-2' { 'Warning' } default { 'Failed' } } }
+                elseif ([int]$e.Level -in 1, 2 -or $m -match '(?i)\bfailed\b|\bfailure\b|fehlgeschlagen|\bcancel|abgebrochen') { $res = 'Failed' }
                 elseif ([int]$e.Level -eq 3 -or $m -match '(?i)\bwarning\b|warnung') { $res = 'Warning' }
                 elseif ($m -match '(?i)succe|complet|erfolgreich|abgeschlossen|finished') { $res = 'Success' }
-                if (-not $res -or $m -notmatch '(?i)backup|sicherung|task|aufgabe|image') { continue }   # nur Aufgaben-/Sicherungsereignisse
+                if (-not $res -or ([int]$e.Id -notin 1101, 1201, 1301 -and $m -notmatch '(?i)backup|sicherung|task|aufgabe|image')) { continue }   # nur Aufgaben-/Sicherungsereignisse
                 $aip.Events += [pscustomobject]@{ Time = $e.TimeCreated; Result = $res; Id = [int]$e.Id; Text = $m.Substring(0, [math]::Min(600, $m.Length)) }   # Text nennt ggf. die gesicherte VM
                 if ($aip.Events.Count -ge 200) { break }
+            }
+            # Eigenes Protokoll von AIP (ab v5.12.1): nennt Auftrag, Beginn und Ende. Ausgewertet wird es in Get-DUAipEvent.
+            $dirs = @(foreach ($x in @(Get-CimInstance Win32_Service -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^Aip' -or $_.DisplayName -match '(?i)ActiveImage' })) { if ([string]$x.PathName -match '^\s*"?(.+?\.exe)') { Split-Path -Parent $Matches[1] } }
+                foreach ($x in $prod) { [string]$x.InstallLocation }
+                "$env:ProgramFiles\Actiphy\ActiveImage Protector"; "$env:ProgramData\Actiphy")
+            $files = @($dirs | Where-Object { $_ -match '(?i)Actiphy|ActiveImage' -and (Test-Path -LiteralPath $_) } | ForEach-Object { $_.TrimEnd('\') } | Sort-Object -Unique |
+                       ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Depth 3 -File -ErrorAction SilentlyContinue } | Where-Object { $_.Extension -in '.log', '.txt' -and $_.LastWriteTime -gt (Get-Date).AddDays(-31) } |
+                       Sort-Object FullName -Unique | Sort-Object LastWriteTime -Descending | Select-Object -First 20)
+            foreach ($f in $files) {
+                try {
+                    $fs = [IO.File]::Open($f.FullName, 'Open', 'Read', 'ReadWrite, Delete')
+                    try {
+                        $b0 = New-Object byte[] 4; $n0 = $fs.Read($b0, 0, 4)
+                        $enc = if ($n0 -ge 2 -and (($b0[0] -eq 255 -and $b0[1] -eq 254) -or ($b0[0] -ne 0 -and $b0[1] -eq 0))) { [Text.Encoding]::Unicode } else { [Text.Encoding]::UTF8 }
+                        $fs.Position = 2 * [math]::Max(0, [math]::Floor(($fs.Length - 3MB) / 2))   # nur das Ende großer Dateien, gerade Position wegen UTF-16
+                        $t = (New-Object IO.StreamReader($fs, $enc)).ReadToEnd()
+                    } finally { $fs.Dispose() }
+                    $l = @($t -split '\r?\n' | Where-Object { $_ -match '^\W{0,3}\d{1,4}[./-]\d{1,2}[./-]\d{1,4}[ T]+\d{1,2}:\d{2}' -and $_ -match '(?i)Running Schedule|Started task|Task \d+ (queued|completed)|Creating image using|Processed .*ID=|ID=\d+;|Protector Service|License will|activation error' })
+                    if (-not $l.Count) { continue }
+                    $aip.LogFile += $f.FullName
+                    $aip.Log += @($l | Select-Object -Last 1500 | ForEach-Object { $_.Substring(0, [math]::Min(400, $_.Length)) })
+                } catch { }
             }
             $o.Aip = [pscustomobject]$aip
         }
@@ -364,13 +391,137 @@ $script:BackupBlock = {
     } catch { }
     [pscustomobject]$o
 }
+function ConvertFrom-DUAipLog {
+    <# Protokollzeilen von ActiveImage Protector auswerten (testbar): je Lauf ein Eintrag mit Auftrag und Ergebnis.
+       "Creating image using" und "Started task" sind nur der Beginn; "0 (Vorgang erfolgreich)" steht in jeder Zeile und sagt nichts aus.
+       Ergebnis erst durch "Task n completed with exit code x". Running/Queued = Lauf ohne Ende. #>
+    param([string[]]$Line)
+    $ci = [Globalization.CultureInfo]::InvariantCulture; $k = 0
+    $rows = @(foreach ($l in @($Line)) {
+        if ([string]$l -notmatch '^\W{0,3}(\d{1,4})([./-])(\d{1,2})[./-](\d{1,4})[ T]+(\d{1,2}):(\d{2})(?::(\d{2}))?\S*\s*(.*)$') { continue }
+        $g = $Matches; $a = [int]$g[1]; $b = [int]$g[3]; $c = [int]$g[4]
+        $y, $mo, $d = $(if ($a -gt 31) { $a, $b, $c } elseif ($g[2] -eq '/' -and $a -le 12) { $c, $a, $b } else { $c, $b, $a })
+        try { $t = New-Object datetime $y, $mo, $d, ([int]$g[5]), ([int]$g[6]), ([int]$g[7]) } catch { continue }
+        $k++; [pscustomobject]@{ T = $t; K = $k; X = [string]$g[8] }
+    })
+    # Neueste zuerst gespeichert? Dann umdrehen, sonst stünde bei gleicher Sekunde der Beginn hinter dem Ende.
+    if ($rows.Count -gt 1 -and $rows[0].T -gt $rows[-1].T) { foreach ($r in $rows) { $r.K = -$r.K } }
+    $runs = New-Object System.Collections.Generic.List[object]; $plan = $null
+    foreach ($r in @($rows | Sort-Object T, K)) {
+        $x = $r.X
+        if ($x -match '(?i)\[(\d+)\] Running Schedule: (.+?)\s*$') { $plan = @{ Id = $Matches[1]; Name = $Matches[2] }; continue }
+        if ($x -match '(?i)Task (\d+) queued') { $runs.Add([pscustomobject]@{ Time = $r.T; Result = 'Queued'; Id = 0; Text = ''; Job = [string]$plan.Name; Task = $Matches[1]; Plan = [string]$plan.Id; Start = $r.T }); $plan = $null; continue }
+        if ($x -match '(?i)Started task (\d+)') {
+            $n = $Matches[1]; $o = @($runs | Where-Object { $_.Task -eq $n -and $_.Result -eq 'Queued' })[-1]
+            if ($o) { $o.Result = 'Running'; $o.Time = $r.T; $o.Start = $r.T } else { $runs.Add([pscustomobject]@{ Time = $r.T; Result = 'Running'; Id = 0; Text = ''; Job = [string]$plan.Name; Task = $n; Plan = [string]$plan.Id; Start = $r.T }); $plan = $null }
+            continue
+        }
+        if ($x -match '(?i)Creating image using: (.+?)\s*$') {
+            $n = $Matches[1]; $o = @($runs | Where-Object { $_.Result -eq 'Running' -and -not $_.Job })[-1]; if ($o) { $o.Job = $n }   # von Hand gestartet: Name steht erst hier
+            continue
+        }
+        if ($x -match '(?i)Task (\d+) completed with exit code (-?\d+)') {
+            $n = $Matches[1]; $code = $Matches[2]; $o = @($runs | Where-Object { $_.Task -eq $n -and ($_.Result -in 'Running', 'Queued' -or $_.Text -eq 'unterbrochen') })[-1]
+            if (-not $o) { $o = [pscustomobject]@{ Time = $r.T; Result = ''; Id = 0; Text = ''; Job = ''; Task = $n; Plan = ''; Start = $r.T }; $runs.Add($o) }
+            $o.Time = $r.T; $o.Result = $(switch ($code) { '0' { 'Success' } '-2' { 'Warning' } default { 'Failed' } }); $o.Text = "Task $n, exit code $code"; continue
+        }
+        if ($x -match '(?i)Protector Service.*\b(started|stopped)\b') {
+            # Dienst beendet oder neu gestartet: Was da noch lief, ist ohne Ergebnis abgebrochen
+            foreach ($o in @($runs | Where-Object { $_.Result -eq 'Running' })) { $o.Result = 'Failed'; $o.Time = $r.T; $o.Text = 'unterbrochen' }
+            foreach ($o in @($runs | Where-Object { $_.Result -eq 'Queued' })) { [void]$runs.Remove($o) }
+            $plan = $null
+        }
+    }
+    foreach ($o in $runs) { $o.Text = "$($o.Job) $($o.Text)".Trim() }
+    $runs
+}
+function Get-DUAipLicense {
+    <# Hinweise auf Lizenz und Aktivierung aus dem AIP-Protokoll: Ablaufdatum, Zeitpunkt eines Aktivierungsfehlers der letzten 48 Stunden. #>
+    param([object]$Aip, [datetime]$Now)
+    if ($Aip.PSObject.Properties['License'] -and $Aip.License) { return $Aip.License }   # Meldung eines Hosts
+    if (-not $Aip.PSObject.Properties['Log']) { return }
+    $end = $null; $said = $null; $err = $null
+    foreach ($l in @($Aip.Log)) {
+        if ([string]$l -notmatch '(?i)License will expired? in (\d+) day|activation error') { continue }
+        $days = $Matches[1]; $t = $null
+        if ([string]$l -match '^\W{0,3}(\d{1,4})([./-])(\d{1,2})[./-](\d{1,4})[ T]+(\d{1,2}):(\d{2})') {
+            $a = [int]$Matches[1]; $b = [int]$Matches[3]; $c = [int]$Matches[4]
+            $y, $mo, $d = $(if ($a -gt 31) { $a, $b, $c } elseif ($Matches[2] -eq '/' -and $a -le 12) { $c, $a, $b } else { $c, $b, $a })
+            try { $t = New-Object datetime $y, $mo, $d, ([int]$Matches[5]), ([int]$Matches[6]), 0 } catch { continue }
+        }
+        if (-not $t) { continue }
+        if ($null -ne $days) { if (-not $said -or $t -gt $said) { $said = $t; $end = $t.Date.AddDays([int]$days) } } elseif (-not $err -or $t -gt $err) { $err = $t }
+    }
+    if ($err -and ($Now - $err).TotalHours -gt 48) { $err = $null }
+    if ($end -or $err) { [pscustomobject]@{ End = $end; Error = $err } }
+}
+function Get-DUAipEvent([object]$Aip) {
+    # Sicherungsläufe: das eigene Protokoll von AIP geht vor, weil es Auftrag, Beginn und Ende nennt. Sonst das Windows-Ereignisprotokoll.
+    if (-not $Aip) { return }
+    $l = @(if ($Aip.PSObject.Properties['Log'] -and @($Aip.Log).Count) { ConvertFrom-DUAipLog @($Aip.Log) })
+    $l = @($l | Where-Object { $_ })
+    if (@($l | Where-Object { $_.Result -notin 'Running', 'Queued' }).Count) { return $l }
+    @($Aip.Events | Where-Object { $_ }) + $l
+}
+function Get-DUAipVerdict {
+    <# Bewertet Sicherungsläufe einer Maschine oder VM (testbar). Ein laufender oder wartender Auftrag ist weder Fehler noch Erfolg. #>
+    param([object[]]$Run, [hashtable]$Settings, [datetime]$Now, [int]$Max)
+    $all = @($Run | Where-Object { $_ } | Sort-Object Time -Descending)
+    $done = @($all | Where-Object { $_.Result -notin 'Running', 'Queued' })
+    $last = $done[0]; $ok = @($done | Where-Object { $_.Result -in 'Success', 'Warning' })[0]
+    $open = @($all | Where-Object { $_.Result -in 'Running', 'Queued' -and ($Now - [datetime]$_.Time).TotalHours -le 24 -and (-not $last -or [datetime]$_.Time -gt [datetime]$last.Time -or [string]$_.PSObject.Properties['Job'].Value) })[0]
+    # Fehlgeschlagen ist auch ein einzelner Auftrag, dem kein eigener Erfolg folgte, selbst wenn danach ein anderer erfolgreich war
+    $bad = $null
+    foreach ($g in @($done | Group-Object { if ($_.PSObject.Properties['Job']) { [string]$_.Job } else { '' } })) {
+        $x = @($g.Group | Sort-Object Time -Descending)[0]
+        if ($x.Result -eq 'Failed' -and ($x -eq $last -or ($g.Name -and (Get-DUBackupAge $x.Time $Settings $Now $Max).Hours -le $Max)) -and (-not $bad -or [datetime]$x.Time -gt [datetime]$bad.Time)) { $bad = $x }
+    }
+    $age = Get-DUBackupAge $ok.Time $Settings $Now $Max
+    $job = { param($e) if ($e -and $e.PSObject.Properties['Job'] -and $e.Job) { " ($($e.Job))" } else { '' } }
+    $de = @{ Success = 'erfolgreich'; Warning = 'mit Warnung'; Failed = 'fehlgeschlagen' }
+    $f = { param($t) ([datetime]$t).ToString('dd.MM.yyyy HH:mm') }
+    $txt = @(
+        if ($last) { "letztes Ergebnis $(& $f $last.Time): $(if ([string]$last.Text -like '*unterbrochen') { 'durch Dienst- oder Serverneustart unterbrochen' } else { $de[[string]$last.Result] })$(& $job $last)" }
+        if ($bad -and $bad -ne $last) { "fehlgeschlagen $(& $f $bad.Time)$(& $job $bad)" }
+        if ($ok -and $ok -ne $last) { "letzte erfolgreiche $(& $f $ok.Time)$($age.Note)" } elseif ($ok) { $age.Note.Trim() } elseif ($last) { 'keine erfolgreiche im Protokoll' }
+        if ($open) { "$(if ($open.Result -eq 'Queued') { 'wartet auf den Start' } else { 'läuft' }) seit $(& $f $open.Time)$(& $job $open)" }
+        elseif (-not $last -and $all.Count) { "gestartet $(& $f $all[0].Time)$(& $job $all[0]), seitdem kein Ergebnis im Protokoll" }
+    ) | Where-Object { $_ }
+    $amp = 'Grün'; $why = ''
+    if ($bad -or $age.Hours -gt $Max) { $amp = 'Rot'; $why = 'alt' }
+    elseif ($last.Result -eq 'Warning') { $amp = 'Gelb'; $why = 'warnung' }
+    if ($amp -eq 'Rot') {
+        if ($open -and (-not $bad -or -not $open.PSObject.Properties['Job'] -or -not $bad.PSObject.Properties['Job'] -or $open.Job -eq $bad.Job)) { $amp = 'Gelb'; $why = 'laeuft' }
+        # Nur alte Fehler und nie ein Erfolg im Ereignisprotokoll: AIP protokolliert dort ohne Einstellung nur Fehler
+        elseif ($last -and -not $ok -and -not $last.PSObject.Properties['Task'] -and (Get-DUBackupAge $last.Time $Settings $Now $Max).Hours -gt $Max) { $amp = 'Gelb'; $why = 'nurfehler' }
+    }
+    [pscustomobject]@{ Amp = $amp; Why = $why; Text = (@($txt) -join ', '); Any = [bool]$all.Count
+        Rec = $(switch ($why) {
+            'laeuft'    { 'Die Sicherung läuft noch oder wartet auf ihren Start. Nach dem Ende neu prüfen.' }
+            'warnung'   { 'Letzte Sicherung mit Warnung: Details im Aufgabenprotokoll der AIP-Konsole.' }
+            'nurfehler' { 'AIP schreibt ohne besondere Einstellung nur Fehler ins Windows-Ereignisprotokoll, Erfolge fehlen dort. In der AIP-Konsole unter Einstellungen > Allgemein das Windows-Ereignis für das Ende jeder Aufgabe einschalten.' }
+            'alt'       { "Sicherung fehlgeschlagen oder letzte erfolgreiche älter als $Max Stunden$(if ($Settings.BackupSkipFreeDays) { ' an Arbeitstagen' }): Aufgabenprotokoll in der AIP-Konsole prüfen." }
+        }) }
+}
+function Get-DUAipLicenseFinding([object]$Aip, [string]$Computer, [datetime]$Now) {
+    $x = Get-DUAipLicense $Aip $Now; if (-not $x) { return }
+    $left = if ($x.End) { [int]([math]::Floor((([datetime]$x.End).Date - $Now.Date).TotalDays)) } else { 9999 }
+    if ($left -gt 30 -and -not $x.Error) { return }
+    # Nach dem Ablauf noch erfolgreich gesichert: Lizenz wurde offenbar verlängert
+    if ($left -lt 0 -and @(Get-DUAipEvent $Aip | Where-Object { $_.Result -eq 'Success' -and [datetime]$_.Time -gt ([datetime]$x.End).AddDays(1) }).Count) { if (-not $x.Error) { return }; $left = 9999 }
+    $v = @(if ($left -lt 0) { "laut AIP am $(([datetime]$x.End).ToString('dd.MM.yyyy')) abgelaufen" } elseif ($left -le 30) { "läuft laut AIP am $(([datetime]$x.End).ToString('dd.MM.yyyy')) ab" }
+           if ($x.Error) { "Online-Aktivierung schlägt fehl, zuletzt $(([datetime]$x.Error).ToString('dd.MM.yyyy HH:mm'))" }) -join ', '
+    [pscustomobject]@{ Computer = $Computer.ToUpper(); Id = 'B12'; Pruefung = 'Lizenz ActiveImage Protector'; Ampel = $(if ($left -lt 0) { 'Rot' } else { 'Gelb' }); Wert = $v
+        Empfehlung = 'Lizenz in der AIP-Konsole und im Actiphy-Kundenkonto prüfen und rechtzeitig verlängern: Ohne gültige Lizenz kann die Sicherung ausfallen.'; Doku = [string]$script:DUMonDocs.Aip }
+}
 function Get-DUVmBackupEvent([object]$HostData, [string[]]$Name) {
     # Sicherungsereignisse, die eine VM beim Namen nennen. Namen in Pfaden (\\SERVER\Freigabe) sind Sicherungsziele und kein Nachweis.
     # Allerweltsnamen (VM heißt "Server" oder "Backup") stehen in jedem Ereignistext und beweisen nichts.
     $n = @($Name | Where-Object { $_ -and $_.Length -ge 3 -and $_ -notmatch '^(?i)(backup|sicherung|server|windows|system|host|hyper-?v|service|dienst|task|aufgabe|image|active ?image( protector)?|protector|actiphy|disk|volume|daten|data|full|base|test|neu|new|the|and|virtual machine|vm)$' } | Sort-Object -Unique | ForEach-Object { [regex]::Escape($_) })
     if (-not $n.Count -or -not $HostData -or $HostData.Error -or -not $HostData.PSObject.Properties['Aip'] -or -not $HostData.Aip) { return }
-    $rx = '(?i)(?<![\w\\/-])(' + ($n -join '|') + ')(?![\w\\/-])'
-    @($HostData.Aip.Events | Where-Object { $_ -and [string]$_.Text -match $rx } | Sort-Object Time -Descending)
+    # Zweite Form: Auftragsname <Host>_<VM>_VM, wie ihn AIP für VMs vergibt. Nur mit beiden Teilen, damit SRV1 nicht für SRV1_ALT gilt.
+    $rx = '(?i)(?<![\w\\/-])(' + ($n -join '|') + ')(?![\w\\/-])|(?<![\w\\/-])[a-z0-9-]+_(' + ($n -join '|') + ')_VM(?![\w\\/-])'
+    @(Get-DUAipEvent $HostData.Aip | Where-Object { $_ -and [string]$_.Text -match $rx } | Sort-Object Time -Descending)
 }
 function ConvertTo-DUHostReport {
     <# Sicherungsstand eines Hosts als kurzer Text (höchstens 1000 Zeichen) für den Hyper-V-Datenaustausch mit einer VM. Zeiten in UTC. #>
@@ -382,7 +533,8 @@ function ConvertTo-DUHostReport {
     $o = [ordered]@{ v = 1; at = (& $u $Now); host = (& $cut $HostData.Name 63) }
     if ($HostData.Aip) {
         $o.a = [ordered]@{ n = (& $cut $HostData.Aip.Product 80); r = [int][bool]$HostData.Aip.Running; s = (& $cut (@($HostData.Aip.Services) -join ', ') 120) }
-        $e = & $two $HostData.Aip.Events; if ($e) { $o.a.e = $e }
+        $e = & $two (Get-DUAipEvent $HostData.Aip); if ($e) { $o.a.e = $e }
+        $l = Get-DUAipLicense $HostData.Aip $Now; if ($l) { $o.a.l = @((& $u $l.End), (& $u $l.Error)) }
         $e = & $two (Get-DUVmBackupEvent $HostData $VmName); if ($e) { $o.a.vm = $e }
     }
     if ($HostData.Wsb -and ($HostData.Wsb.LastSuccess -or $HostData.Wsb.LastTime)) { $o.w = @((& $u $HostData.Wsb.LastSuccess), (& $u $HostData.Wsb.LastTime), [string]$HostData.Wsb.LastResult, [int]$HostData.Wsb.Versions) }
@@ -401,6 +553,7 @@ function ConvertFrom-DUHostReport {
         $d = [pscustomobject]@{ Name = [string]$j.host; At = (& $loc $j.at); Wsb = $null; Veeam = @(); VeeamSvc = @(); Shadows = @(); Other = @(); FileHistory = @(); ClientBackup = $null; OneDrive = @(); Aip = $null; Vm = $null }
         if (-not $d.Name -or -not $d.At) { return }
         if ($j.a) { $d.Aip = [pscustomobject]@{ Product = [string]$j.a.n; Services = @([string]$j.a.s | Where-Object { $_ }); Running = [bool]$j.a.r; Events = @(@(& $evs $j.a.e '' '') + @(& $evs $j.a.vm $VmName '') | Where-Object { $_ }) } }
+        if ($j.a -and $j.a.l) { $d.Aip | Add-Member -NotePropertyName License -NotePropertyValue ([pscustomobject]@{ End = (& $loc $j.a.l[0]); Error = (& $loc $j.a.l[1]) }) }
         if ($j.w) { $d.Wsb = [pscustomobject]@{ LastSuccess = (& $loc $j.w[0]); LastTime = (& $loc $j.w[1]); LastResult = [string]$j.w[2]; Versions = [int]$j.w[3]; Next = $null; Detailed = '' } }
         if ($j.b) { $d.Veeam = @(& $evs $j.b '' ([string]$j.bl)) } elseif ($j.bs) { $d.VeeamSvc = @('Veeam') }
         if ($j.o) { $d.Other = @([string]$j.o) }
@@ -436,12 +589,8 @@ function Get-DUHostBackupFinding {
     # Nennt ein Ereignis die VM selbst, zählt nur dieses
     $ev = @(Get-DUVmBackupEvent $HostData @([string]$Entry.Name, $vn))
     if ($ev.Count) {
-        $ok = @($ev | Where-Object { $_.Result -in 'Success', 'Warning' })[0]
-        $age = Get-DUBackupAge $ok.Time $Settings $Now $max; $h = $age.Hours
-        $txt = "auf $hs, letztes Ereignis zu dieser VM $(([datetime]$ev[0].Time).ToString('dd.MM.yyyy HH:mm')): $($ev[0].Result)$(if ($ok) { ", letzte erfolgreiche $(([datetime]$ok.Time).ToString('dd.MM.yyyy HH:mm'))$($age.Note)" })"
-        if ($ev[0].Result -eq 'Failed' -or $h -gt $max) { return & $R 'Rot' $txt "Sicherung dieser VM fehlgeschlagen oder älter als $max Stunden$(if ($Settings.BackupSkipFreeDays) { " an Arbeitstagen" }): Aufgabenprotokoll in der AIP-Konsole auf $hs prüfen." $script:DUMonDocs.Aip }
-        if ($ev[0].Result -eq 'Warning') { return & $R 'Gelb' $txt "Letzte Sicherung mit Warnung: Aufgabenprotokoll in der AIP-Konsole auf $hs prüfen." $script:DUMonDocs.Aip }
-        return & $R 'Grün' $txt '' $script:DUMonDocs.Aip
+        $v = Get-DUAipVerdict $ev $Settings $Now $max
+        return & $R $v.Amp "auf $hs, zu dieser VM: $($v.Text)" $(if ($v.Rec) { "Auf ${hs}: $($v.Rec)" }) $script:DUMonDocs.Aip
     }
     $rows = @(Get-DUBackupFindings -Data @($HostData) -Settings $Settings -Now $Now -NoHost)
     $rank = @{ 'Grün' = 0; 'Gelb' = 1; 'Rot' = 2 }
@@ -459,6 +608,16 @@ function Get-DUBackupFindings {
     if (-not $Settings) { $Settings = Get-DUMonitorSettings $null }
     $max = [int]$Settings.BackupMaxHours
     $byName = @{}; foreach ($x in @($Data)) { if ($x) { $byName[([string]$x.Name -split '\.')[0].ToUpper()] = $x } }
+    # Hosts außerhalb der Domäne melden ihre Lizenz über ihre VMs: je Host eine Zeile
+    if (-not $NoHost) {
+        $seen = @{}
+        foreach ($d in @($Data | Where-Object { $_ -and $_.PSObject.Properties['Vm'] -and $_.Vm -and $_.Vm.PSObject.Properties['Report'] -and $_.Vm.Report })) {
+            $h = ConvertFrom-DUHostReport $d.Vm.Report; if (-not $h -or -not $h.Aip) { continue }
+            $n = ([string]$h.Name -split '\.')[0].ToUpper()
+            if ($seen[$n] -or ($byName[$n] -and -not $byName[$n].Error) -or [math]::Abs(($Now - $h.At).TotalHours) -gt 48) { continue }
+            $seen[$n] = $true; Get-DUAipLicenseFinding $h.Aip $n $Now
+        }
+    }
     foreach ($d in @($Data)) {
         $pc = ([string]$d.Name).ToUpper()
         $R = { param($id, $check, $amp, $val, $rec, $doc) [pscustomobject]@{ Computer = $pc; Id = $id; Pruefung = $check; Ampel = $amp; Wert = [string]$val; Empfehlung = [string]$rec; Doku = [string]$doc } }
@@ -490,18 +649,12 @@ function Get-DUBackupFindings {
         if ($d.PSObject.Properties['Aip'] -and $d.Aip) {
             $found = $true; $a = $d.Aip
             $nm = if ([string]$a.Product) { [string]$a.Product } else { 'ActiveImage Protector' }
-            $last = @($a.Events | Sort-Object Time -Descending)[0]
-            $lastOk = @($a.Events | Where-Object { $_.Result -in 'Success', 'Warning' } | Sort-Object Time -Descending)[0]
+            $v = Get-DUAipVerdict @(Get-DUAipEvent $a) $Settings $Now $max
             $svcTxt = if (@($a.Services).Count) { @($a.Services) -join ', ' } else { 'kein Dienst gefunden' }
             if (-not $a.Running) { & $R 'B09' $nm 'Rot' "Dienst läuft nicht: $svcTxt" 'Dienst "ActiveImage Protector Service" starten (Starttyp Automatisch) - ohne Dienst laufen keine geplanten Sicherungen.' $script:DUMonDocs.Aip }
-            elseif (-not $last) { & $R 'B09' $nm 'Gelb' "Dienst läuft ($svcTxt), aber kein Sicherungsergebnis im Ereignisprotokoll der letzten 31 Tage" 'Ergebnis in der AIP-Konsole unter Dashboard > Aufgabenprotokoll prüfen; ggf. Ereignisprotokoll-Ausgabe in den Benachrichtigungseinstellungen einschalten.' $script:DUMonDocs.Aip }
-            else {
-                $age = Get-DUBackupAge $lastOk.Time $Settings $Now $max; $h = $age.Hours
-                $amp = 'Grün'; $rec = ''
-                if ($last.Result -eq 'Failed' -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzte AIP-Sicherung fehlgeschlagen oder letzte erfolgreiche älter als $max Stunden$(if ($Settings.BackupSkipFreeDays) { " an Arbeitstagen" }): Aufgabenprotokoll in der AIP-Konsole prüfen." }
-                elseif ($last.Result -eq 'Warning') { $amp = 'Gelb'; $rec = 'Letzte Sicherung mit Warnung: Details im Aufgabenprotokoll der AIP-Konsole.' }
-                & $R 'B09' $nm $amp "letztes Ereignis $(([datetime]$last.Time).ToString('dd.MM.yyyy HH:mm')): $($last.Result)$(if ($lastOk) { ", letzte erfolgreiche $(([datetime]$lastOk.Time).ToString('dd.MM.yyyy HH:mm'))$($age.Note)" } else { ', keine erfolgreiche in 31 Tagen' })" $rec $script:DUMonDocs.Aip
-            }
+            elseif (-not $v.Any) { & $R 'B09' $nm 'Gelb' "Dienst läuft ($svcTxt), aber kein Sicherungsergebnis im Ereignisprotokoll der letzten 31 Tage" 'Ergebnis in der AIP-Konsole unter Dashboard > Aufgabenprotokoll prüfen; ggf. Ereignisprotokoll-Ausgabe in den Benachrichtigungseinstellungen einschalten.' $script:DUMonDocs.Aip }
+            else { & $R 'B09' $nm $v.Amp $v.Text $v.Rec $script:DUMonDocs.Aip }
+            if (-not $NoHost) { Get-DUAipLicenseFinding $a $pc $Now }
         }
         foreach ($fh in @($d.FileHistory)) {
             $found = $true; $age = Get-DUBackupAge $fh.Last $Settings $Now $max; $h = $age.Hours
@@ -545,7 +698,7 @@ function Get-DUBackupFindings {
                 $e = @(Get-DUVmBackupEvent $x @([string]$d.Name, [string]$d.Vm.VmName))[0]
                 if ($e -and (-not $best -or [datetime]$e.Time -gt [datetime]$best.Ev.Time)) { $best = @{ Ev = $e; From = $x } }
             }
-            if ($best -and (-not $hn -or ($best.Ev.Result -ne 'Failed' -and (Get-DUBackupAge $best.Ev.Time $Settings $Now $max).Hours -le $max))) { $hn = [string]$best.From.Name; $src = $best.From }
+            if ($best -and (-not $hn -or ($best.Ev.Result -in 'Success', 'Warning' -and (Get-DUBackupAge $best.Ev.Time $Settings $Now $max).Hours -le $max))) { $hn = [string]$best.From.Name; $src = $best.From }
         }
         $hf = @(if ($hn) { Get-DUHostBackupFinding -Entry $d -HostName $hn -HostData $src -Settings $Settings -Now $Now })
         # Nirgends eine andere Sicherung: Eine aktuelle AD-Kopie gilt dann als Datensicherung. Eine andere, die fehlschlägt oder zu alt ist, bleibt rot.
