@@ -83,7 +83,7 @@ $script:DULogRules = @(
        Q = @(@{ L = 'Security'; P = @('Microsoft-Windows-Eventlog'); I = @(1102) }, @{ L = 'System'; P = @('Microsoft-Windows-Eventlog'); I = @(104) }); G = @()
        Empfehlung = 'Klären, wer und warum das Protokoll gelöscht hat. Ohne Erklärung als Sicherheitsvorfall behandeln (Angreifer verwischen so Spuren).'; Doku = 'Audit:1102' }
     @{ Id = 'L18'; Bereich = 'Sicherheit'; Pruefung = 'Neuer Dienst installiert'; Rolle = 'Alle'; Gelb = 1; Rot = 0
-       Q = @(@{ L = 'System'; P = @('Service Control Manager'); I = @(7045) }); G = @(0)
+       Q = @(@{ L = 'System'; P = @('Service Control Manager'); I = @(7045) }); G = @(0); O = $true
        Empfehlung = 'Dienstnamen prüfen: zu erwarten bei Software-Installationen und Updates. Unbekannte Namen oder Pfade in TEMP/AppData genau ansehen.'; Doku = 'Services' }
     @{ Id = 'L19'; Bereich = 'Sicherheit'; Pruefung = 'Mitglieder von Sicherheitsgruppen geändert'; Rolle = 'DC'; Gelb = 1; Rot = 0
        Q = @(@{ L = 'Security'; P = @('Microsoft-Windows-Security-Auditing'); I = @(4728, 4732, 4756) }); G = @(2, 0)
@@ -167,7 +167,7 @@ function Resolve-DULogDoc([string]$Key) {
 
 # Läuft auf dem Zielcomputer (lokal oder per WinRM). Liefert je Regel Anzahl, Zeitraum, Aufschlüsselung und ein Beispiel, dazu die häufigsten Fehler.
 $script:DULogBlock = {
-    param([object[]]$Rules, [int]$Days, [int]$Max, [int]$TopN, [string]$PsBlock, [hashtable]$Known)
+    param([object[]]$Rules, [int]$Days, [int]$Max, [int]$TopN, [string]$PsBlock, [hashtable]$Known, [string]$Origin, [string[]]$Proof)
     $since = (Get-Date).AddDays(-$Days)
     $pt = 1; $osName = ''
     try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $pt = [int]$os.ProductType; $osName = [string]$os.Caption } catch { try { $os = Get-WmiObject Win32_OperatingSystem; $pt = [int]$os.ProductType; $osName = [string]$os.Caption } catch { } }
@@ -198,7 +198,18 @@ $script:DULogBlock = {
                 if ($fq -notlike 'NoMatchingEventsFound*' -and $fq -notlike 'NoMatchingProvidersFound*' -and $_.Exception.Message -notmatch 'No events were found|Es wurden keine Ereignisse gefunden|keine Ereignisse') { $state = 'error'; $err = $_.Exception.Message }
             }
         }
-        $o = [ordered]@{ Id = $r.Id; State = $state; Count = $ev.Count + $total; Capped = $capped; First = $null; Last = $null; Top = @(); Sample = ''; Error = $err; Scripts = $scripts }
+        # Regel L18: neue Dienste, deren Datei nachweislich von Ninite stammt, getrennt zählen (Zeile L87). Höchstens 60 prüfen, der Rest zählt normal
+        $own = ''
+        if ($r.O -and $Origin -and $ev.Count) {
+            $maker = & ([scriptblock]::Create($Origin)); $rest = New-Object System.Collections.Generic.List[object]; $mine = New-Object System.Collections.Generic.List[object]; $lines = @(); $nm = @(); $i = 0
+            foreach ($x in $ev) {
+                $m = $null; if ($i++ -lt 60 -and $x.Properties.Count -gt 1) { try { $m = & $maker ([string]$x.Properties[1].Value) $x.TimeCreated ([string]$x.Properties[0].Value).Trim() $Proof } catch { } }
+                if ($m) { $mine.Add($x); $lines += [string]$m.l; $nm += "$([string]$x.Properties[0].Value) ($($m.n))" } else { $rest.Add($x) }
+            }
+            $ev = $rest
+            if ($mine.Count) { $t = @($mine | Sort-Object TimeCreated); $own = ConvertTo-Json -Compress -InputObject @{ Count = $mine.Count; First = $t[0].TimeCreated.ToString('o'); Last = $t[-1].TimeCreated.ToString('o'); Names = (@($nm | Select-Object -Unique | Select-Object -First 5) -join ', '); Path = (& $short ([string]$t[-1].Properties[1].Value)); Agent = [int]($nm -like '*(Ninite Agent)').Count; Lines = $lines } }
+        }
+        $o = [ordered]@{ Id = $r.Id; Own = $own; State = $state; Count = $ev.Count + $total; Capped = $capped; First = $null; Last = $null; Top = @(); Sample = ''; Error = $err; Scripts = $scripts }
         if ($ev.Count) {
             $sorted = @($ev | Sort-Object TimeCreated)
             $o.First = $sorted[0].TimeCreated; $o.Last = $sorted[-1].TimeCreated
@@ -252,6 +263,12 @@ function Get-DULogAnalysisFindings {
         foreach ($x in @($d.Rules)) {
             $rule = $byId[[string]$x.Id]; if (-not $rule) { continue }
             if ([string]$x.State -eq 'error') { $errs += "$($x.Id): $($x.Error)" }
+            if ($x.PSObject.Properties['Own'] -and [string]$x.Own) {
+                $w = [string]$x.Own | ConvertFrom-Json
+                # Regel L18: Dienste, deren Datei nachweislich von Ninite stammt, nur als Hinweis L87
+                Add-DUOriginProof $pc @($w.Lines)
+                $rows.Add((& $R 'L87' $rule.Bereich 'Neue Dienste von Ninite (nicht gewertet)' 'Info' "$([int]$w.Count)" "$(& $fmt $w.First) - $(& $fmt $w.Last)" ([string]$w.Names) ([string]$w.Path) "$(if ([int]$w.Agent) { 'Der Ninite Agent erlaubt Fernverwaltung: Er muss zu eurem Ninite-Konto gehören.' } else { 'Nichts zu tun.' }) Erkannt an der gültigen Signatur des Herstellers, nicht am Namen." (Resolve-DULogDoc $rule.Doku)))
+            }
             $n = [int]$x.Count; if ($n -le 0) { continue }
             if ($x.PSObject.Properties['Scripts'] -and [string]$x.Scripts) {
                 # Regel L23: eigene Skripte (gleiche Prüfsumme) als Hinweis L89, nur der Rest zählt
@@ -327,9 +344,9 @@ function Get-DULogAnalysis {
         }
         $rules = @($script:DULogRules | Where-Object { @($set.Disabled) -notcontains $_.Id -and (-not $Rule -or $Rule -contains $_.Id) })
         # nur serialisierbare Werte übergeben (WinRM)
-        $ship = @($rules | ForEach-Object { @{ Id = $_.Id; Rolle = $_.Rolle; G = @($_.G); S = [bool]$_.S; Q = @($_.Q | ForEach-Object { @{ L = $_.L; P = @($_.P); I = @($_.I); V = @($_.V | Where-Object { $_ }) } }) } })
+        $ship = @($rules | ForEach-Object { @{ Id = $_.Id; Rolle = $_.Rolle; G = @($_.G); S = [bool]$_.S; O = [bool]$_.O; Q = @($_.Q | ForEach-Object { @{ L = $_.L; P = @($_.P); I = @($_.I); V = @($_.V | Where-Object { $_ }) } }) } })
         Write-DULog "Loganalyse: $(@($ComputerName).Count) Computer, $($set.Days) Tage, $($ship.Count) Regeln …"
-        $Data = @(foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:DULogBlock -ArgumentList (@(, $ship) + @([int]$set.Days, [int]$set.MaxEvents, [int]$set.TopErrors, $script:DUPsScriptBlock.ToString(), (Get-DUWinScriptKnown $ComputerName))) -Credential $Credential)) {
+        $Data = @(foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:DULogBlock -ArgumentList (@(, $ship) + @([int]$set.Days, [int]$set.MaxEvents, [int]$set.TopErrors, $script:DUPsScriptBlock.ToString(), (Get-DUWinScriptKnown $ComputerName), $script:DUOriginBlock, [string[]]@(Get-DUOriginProof))) -Credential $Credential)) {
                 if ($r.Ok -and $r.Data) { $r.Data } else { [pscustomobject]@{ Name = ($r.ComputerName -split '\.')[0]; Error = $(if ($r.Error) { [string]$r.Error } else { 'keine Daten' }) } } })
         # Angriffe von außen und DHCP-Server, nur auf erreichbaren Computern und nicht bei der Suche nach einzelnen Regeln
         $dead = @($Data | Where-Object { $_.Error } | ForEach-Object { ([string]$_.Name -split '\.')[0] })
@@ -387,6 +404,7 @@ function Search-DUEventLog {
         [ValidateRange(1, 2000)][int]$MaxEvents = 200, [pscredential]$Credential, [ValidatePattern('^L\d\d$')][string]$Rule)
     if (-not $ComputerName) { $ComputerName = @($env:COMPUTERNAME) }
     if ($Rule) {
+        if ($Rule -eq 'L87') { $Rule = 'L18' }
         if ($Rule -in 'L23', 'L88', 'L89') {
             # Markierte PowerShell-Skripte: L23 = fremde, L88 = von Windows erzeugte, L89 = eigene. Je Skript eine Zeile, die neueste Ausführung zuerst
             return @(foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:DUPsScriptBlock -ArgumentList @((Get-Date).AddHours(-$Hours), 20000, [string]$Text, 600, (Get-DUWinScriptKnown $ComputerName)) -Credential $Credential)) {

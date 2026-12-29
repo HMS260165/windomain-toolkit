@@ -596,6 +596,15 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.12.0: Dienste und Aufgaben von Ninite nur noch als Hinweis
+
+- **Loganalyse, neuer Dienst (L18)** und **Angriffsprüfung (E34, E35)**: Stammt die gestartete Datei nachweislich von Ninite, zählt der Eintrag nicht mehr als Gelb oder Rot. Er bleibt als Hinweis sichtbar, in der Loganalyse als Zeile **L87**.
+- Entscheidend ist die gültige digitale Signatur des Herstellers, geprüft auf dem Computer selbst. Dienstname, Dateiname und Ordner zählen nie, denn die kann ein Angreifer nachmachen.
+- **Im Zweifel bleibt die bisherige Einstufung:** Datei nicht signiert, verändert, schon gelöscht oder erst nach dem Dienst hingelegt, Start über eine Befehlszeile oder Freigabe, fremde Programmbibliothek im selben Ordner. Nach einer Anmeldung aus dem Internet zählt in der Angriffsprüfung auch echtes Ninite.
+- Ninite löscht seine Dateien nach der Installation. Eine bestandene Prüfung merkt sich das Toolkit darum 40 Tage lang für genau diesen Eintrag (`DomainUpdate\Config\Herkunft.json`).
+- Der **Ninite Agent** erlaubt Fernverwaltung und wurde auch schon von Angreifern benutzt. Der Hinweis erinnert daran, dass er zum eigenen Ninite-Konto gehören muss.
+- Eigene Skripte: Die Prüfsummen enthalten jetzt alle Versionen bis Toolkit 5.11.0 und Plus 0.49.0.
+
 ## Neu in v5.11.0: einzelne Dinge aus der AD-Kopie zurückholen
 
 - Menü *Prüfen und Überwachen → AD-Kopie: einzelne Dinge zurückholen* oder `Ueberwachung\AD-Wiederherstellung.cmd`. Ablauf: Kopie wählen, mit dem heutigen Stand vergleichen (ändert nichts), auswählen, Vorschau, Rückfrage.

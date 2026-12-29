@@ -3,8 +3,44 @@
     Erzeugt aus WinDomain Toolkit Plus (build/toolkit-teile.py), Änderungen bitte dort. Aufruf und Ausgabe stehen in Exposure.ps1.
 #>
 
+$script:DUOriginBlock = @'
+{
+    param([string]$Cmd, $At, [string]$Name, [string[]]$Proof)
+    $makers = @{ 'Ninite' = '(?:^|, )(?:CN|O)="?Secure By Design,? Inc\.?"?(?:,|$)' }
+    $pc = if ($env:COMPUTERNAME) { $env:COMPUTERNAME.ToUpperInvariant() } else { [Environment]::MachineName.ToUpperInvariant() }
+    $utc = ([datetime]$At).ToUniversalTime()
+    $key = @($pc, [string][long][math]::Floor(($utc - (New-Object DateTime 1970, 1, 1, 0, 0, 0, ([DateTimeKind]::Utc))).TotalSeconds), ($Name -replace '\s+', ' '), ($Cmd -replace '\s+', ' ')) -join "`t"
+    foreach ($l in $Proof) { $i = ([string]$l).IndexOf("`t"); if ($i -gt 0 -and $l.Substring($i + 1) -eq $key) { return @{ n = $l.Substring(0, $i); l = $l } } }
+    try {
+        $c = $Cmd.Trim()
+        foreach ($v in 'SystemRoot', 'windir', 'ProgramFiles', 'ProgramFiles(x86)', 'ProgramData') { $w = [Environment]::GetEnvironmentVariable($v); if ($w) { $c = $c -ireplace [regex]::Escape("%$v%"), $w.Replace('$', '$$') } }
+        if ($c -match '^"([^"]+)"') { $p = $Matches[1] } elseif ($c -match '^(.+?\.exe)(?=\s|$)') {
+            $p = $Matches[1]
+            # ohne Anfuehrungszeichen startet Windows bei Leerzeichen zuerst einen kuerzeren Pfad, falls es ihn gibt
+            for ($i = $p.IndexOf(' '); $i -gt 0; $i = $p.IndexOf(' ', $i + 1)) { $q = $p.Substring(0, $i); if ([IO.File]::Exists($q) -or [IO.File]::Exists("$q.exe")) { return } }
+        } else { return }
+        # nur Dateien auf einem Laufwerk dieses Computers, keine Freigaben, Umwege oder Datenstroeme
+        if ($p -notmatch '^[A-Za-z]:\\[^:%*?"<>|/]+\.exe$' -or $p -match '\\\.{1,2}\\') { return }
+        $f = Get-Item -LiteralPath $p -Force -ErrorAction Stop
+        if ($f.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+        $safe = $false; foreach ($r in $env:ProgramFiles, ${env:ProgramFiles(x86)}) { if ($r -and $p.StartsWith("$r\", [StringComparison]::OrdinalIgnoreCase)) { $safe = $true } }
+        # ausserhalb der Programmordner: Die Datei muss schon beim Anlegen des Dienstes da gewesen sein, nicht erst nachtraeglich hingelegt
+        if (-not $safe -and $f.CreationTimeUtc -gt $utc.AddSeconds(60)) { return }
+        $sig = { param($x) $s = Get-AuthenticodeSignature -LiteralPath $x -ErrorAction Stop; if ([string]$s.Status -eq 'Valid' -and $s.SignerCertificate) { [string]$s.SignerCertificate.Subject } }
+        $who = & $sig $p; if (-not $who) { return }
+        foreach ($m in $makers.Keys) {
+            if ($who -notmatch $makers[$m]) { continue }
+            # fremde Bibliothek daneben: Das signierte Programm koennte sie laden
+            if (-not $safe) { foreach ($d in @(Get-ChildItem -LiteralPath (Split-Path $p -Parent) -Force -File -ErrorAction Stop | Where-Object { $_.Extension -in '.dll', '.local' })) { if (-not (& $sig $d.FullName)) { return } } }
+            $n = if ((Split-Path $p -Leaf) -eq 'NiniteAgent.exe') { 'Ninite Agent' } else { $m }
+            return @{ n = $n; l = "$n`t$key" }
+        }
+    } catch { }
+}
+'@
+
 $script:DUIntrusionBlock = @'
-param([int]$Days = 30, [string]$Known = '', [bool]$Show = $false)   # Show: Fortschritt im Fenster anzeigen; Known: eigene oeffentliche Adressen (IPv4, auch a.b.c.d/n) mit Komma
+param([int]$Days = 30, [string]$Known = '', [bool]$Show = $false, [string]$Origin = '', [string[]]$Proof = @())   # Show: Fortschritt im Fenster anzeigen; Known: eigene oeffentliche Adressen (IPv4, auch a.b.c.d/n) mit Komma; Origin, Proof: Herkunft pruefen (OriginBlock)
 $rows = New-Object System.Collections.Generic.List[object]
 # Im Hintergrund mit niedriger Priorität, damit niemand am Computer etwas davon merkt
 $self = [Diagnostics.Process]::GetCurrentProcess(); $prio = $self.PriorityClass; if (-not $Show) { try { $self.PriorityClass = 'BelowNormal' } catch { } }
@@ -105,6 +141,10 @@ if ($ap -and $ap -notmatch 'Success|Erfolg') { $weak += 'Windows zeichnet gelung
 # 3. Änderungen im ganzen Zeitraum; rot, wenn sie nach einer gelungenen Anmeldung von außen kamen
 # (ganzer Zeitraum statt ab dem ersten Fehlversuch: Der Zugang kann schon vor dem Beginn des Protokolls offen gewesen sein)
 $start = $since; $hot = [bool]$firstOk
+# Nachweislich von Ninite: nur Hinweis. Nicht nach einer Anmeldung aus dem Internet, denn auch echte Fernwartungsprogramme werden missbraucht
+$maker = if ($Origin) { & ([scriptblock]::Create($Origin)) } else { $null }; $made = New-Object System.Collections.Generic.List[string]
+$from = { param([string]$light, [string]$cmd, $at, [string]$title) if ($maker -and $light -ne 'Info' -and -not ($hot -and $at -ge $firstOk)) { $m = & $maker $cmd $at $title $Proof; if ($m) { $made.Add($m.l); $m.n } } }
+$proven = { param([string]$n) "Nachweislich von Ninite (gültige Signatur des Herstellers), nicht gewertet.$(if ($n -eq 'Ninite Agent') { ' Der Agent erlaubt Fernverwaltung: Er muss zu eurem Ninite-Konto gehören.' })" }
 $lamp = { param($t) if ($hot -and $t -ge $firstOk.AddHours(-1)) { 'Rot' } else { 'Gelb' } }
 foreach ($e in @(& $ev @{ LogName = 'Security'; Id = 1102; StartTime = $since } 20 '')) { & $row 'E30' 'Rot' 'Spuren' 'Sicherheitsprotokoll gelöscht' (& $when $e.TimeCreated) 'Klären, wer es war. Angreifer verwischen so Spuren.' }
 foreach ($e in @(& $ev @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Eventlog'; Id = 104; StartTime = $since } 20 '')) { & $row 'E30' (& $lamp $e.TimeCreated) 'Spuren' "Protokoll gelöscht: $(& $prop $e 2)" "$(& $when $e.TimeCreated), durch $(& $prop $e 0)" 'Klären, wer es war.' }
@@ -118,13 +158,17 @@ foreach ($e in @(& $ev @{ LogName = 'Security'; Id = 4724, 4722; StartTime = $st
 foreach ($e in @(& $ev @{ LogName = 'System'; ProviderName = 'Service Control Manager'; Id = 7045; StartTime = $start } 100 '')) {
     $path = & $prop $e 1; $odd = $path -match '\\Temp\\|\\AppData\\|\\Users\\|\\PerfLogs\\|ADMIN\$|%COMSPEC%|cmd(\.exe)?\s+/c|powershell'
     $worst = $path -match '\\Temp\\|\\PerfLogs\\|\\Users\\Public\\|ADMIN\$|%COMSPEC%' -or ($odd -and $hot -and $e.TimeCreated -ge $firstOk)
-    & $row 'E34' $(if ($worst) { 'Rot' } elseif ($odd) { 'Gelb' } elseif ($hot -and $e.TimeCreated -ge $firstOk) { 'Gelb' } else { 'Info' }) 'Neuer Dienst' (& $prop $e 0) "$(& $when $e.TimeCreated), $path" $(if ($odd) { 'Startet aus einem ungewöhnlichen Ordner: Datei prüfen.' } else { '' })
+    $l = if ($worst) { 'Rot' } elseif ($odd) { 'Gelb' } elseif ($hot -and $e.TimeCreated -ge $firstOk) { 'Gelb' } else { 'Info' }
+    $n = [string](& $from $l $path $e.TimeCreated (& $prop $e 0))
+    & $row 'E34' $(if ($n) { 'Info' } else { $l }) 'Neuer Dienst' (& $prop $e 0) "$(& $when $e.TimeCreated), $path" $(if ($n) { & $proven $n } elseif ($odd) { 'Startet aus einem ungewöhnlichen Ordner: Datei prüfen.' } else { '' })
 }
 try {
     $td = Join-Path $env:SystemRoot 'System32\Tasks'
     foreach ($f in @(Get-ChildItem -LiteralPath $td -Recurse -File -ErrorAction Stop | Where-Object { $_.CreationTime -ge $start -and $_.FullName -notlike '*\Tasks\Microsoft\*' } | Sort-Object CreationTime | Select-Object -First 60)) {
-        $cmd = ''; try { $x = [xml](Get-Content -LiteralPath $f.FullName -Raw -ErrorAction Stop); $cmd = [string](@($x.GetElementsByTagName('Command') | ForEach-Object { $_.InnerText }) -join ', ') } catch { }
-        & $row 'E35' $(if ($cmd -match '\\Windows\\Temp\\|\\PerfLogs\\|\\Users\\Public\\' -or ($hot -and $f.CreationTime -ge $firstOk -and $cmd -match '\\Temp\\|\\AppData\\|\\Users\\')) { 'Rot' } elseif ($hot -and $f.CreationTime -ge $firstOk) { 'Gelb' } else { 'Info' }) 'Neue Aufgabe' ($f.FullName.Substring($td.Length)) "$(& $when $f.CreationTime)$(if ($cmd) { ", startet $cmd" })" ''
+        $cmd = ''; $one = $false; try { $x = [xml](Get-Content -LiteralPath $f.FullName -Raw -ErrorAction Stop); $cmd = [string](@($x.GetElementsByTagName('Command') | ForEach-Object { $_.InnerText }) -join ', '); $one = @($x.GetElementsByTagName('Command')).Count -eq 1 -and -not @($x.GetElementsByTagName('ComHandler')).Count } catch { }
+        $l = if ($cmd -match '\\Windows\\Temp\\|\\PerfLogs\\|\\Users\\Public\\' -or ($hot -and $f.CreationTime -ge $firstOk -and $cmd -match '\\Temp\\|\\AppData\\|\\Users\\')) { 'Rot' } elseif ($hot -and $f.CreationTime -ge $firstOk) { 'Gelb' } else { 'Info' }
+        $n = if ($one) { [string](& $from $l $cmd $f.CreationTime ($f.FullName.Substring($td.Length))) } else { '' }
+        & $row 'E35' $(if ($n) { 'Info' } else { $l }) 'Neue Aufgabe' ($f.FullName.Substring($td.Length)) "$(& $when $f.CreationTime)$(if ($cmd) { ", startet $cmd" })" $(if ($n) { & $proven $n } else { '' })
     }
 } catch { & $gone 'Aufgaben' $_.Exception.Message }
 $inst = @(foreach ($r in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
@@ -182,7 +226,7 @@ if ($upnp.Count) { & $row 'E45' 'Gelb' 'Router' "$($upnp.Count) automatische Por
 
 $order = @{ Rot = 0; Gelb = 1; Info = 2 }
 $json = [ordered]@{ Name = $name; Ok = @($ok.Values | Where-Object { $_.l -eq 'Rot' }).Count; Maybe = @($ok.Values | Where-Object { $_.l -ne 'Rot' }).Count + $ok6.Count; Bad = $bad.Count; BadAgo = $(if ($bad.Count) { [int]((Get-Date) - (@($bad.Values | ForEach-Object { $_.t }) | Sort-Object | Select-Object -Last 1)).TotalHours } else { 0 })
-    Far = (@($far | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique) -join ', '); Odd = @($rows | Where-Object { $_.Id -in 'E34', 'E35' -and $_.Ampel -eq 'Rot' }).Count; Read = $sec; From = (& $when $reach); Weak = ($weak -join ', ')
+    Far = (@($far | ForEach-Object { [int]$_.LocalPort } | Sort-Object -Unique) -join ', '); Odd = @($rows | Where-Object { $_.Id -in 'E34', 'E35' -and $_.Ampel -eq 'Rot' }).Count; Read = $sec; From = (& $when $reach); Weak = ($weak -join ', '); Proof = @($made)
     Rows = @($rows.ToArray() | Sort-Object { $order[$_.Ampel] }, Id) } | ConvertTo-Json -Depth 4 -Compress
 if (-not $Show) { try { $self.PriorityClass = $prio } catch { } }
 [pscustomobject]@{ Json = $json }
@@ -202,13 +246,21 @@ function Get-DUIntrusionVerdict {
 }
 
 function Get-DUIntrusionReason {
-    <# .SYNOPSIS Gruende fuer die Sicherheitsampel, je Zeile Ampel|Text, ohne Konten und Adressen. Das Portal erkennt sie am Wortlaut (findings.php). #>
+    <# .SYNOPSIS Gruende fuer die Sicherheitsampel, je Zeile Ampel|Text, ohne Konten und Adressen. Das Portal erkennt sie am Wortlaut (findings.php).
+        Neue Dienste und Aufgaben stehen einzeln mit Name und Zeitpunkt da (höchstens fünf), damit sich genau dieser Eintrag im Portal als geklärt eintragen lässt. #>
     param($Data)
     if ([int]$Data.Ok) { 'Rot|Anmeldung aus dem Internet gelungen' }
     if ([string]$Data.Far) { "Rot|aus dem Internet erreichbar (Port $($Data.Far))" }
     # Ist der Zugang zu, wird der Punkt nach einem Tag ohne neue Versuche gelb
     if ([int]$Data.Bad) { "$(if ([int]$Data.BadAgo -lt 24) { 'Rot' } else { 'Gelb' })|Kennwortangriff aus dem Internet ($([int]$Data.Bad) Adresse$(if ([int]$Data.Bad -ne 1) { 'n' })$(if ([int]$Data.BadAgo -ge 24) { ', seit über einem Tag keine Versuche mehr' }))" }
-    if ([int]$Data.Odd) { "Rot|verdächtige neue Dienste oder Aufgaben ($([int]$Data.Odd))" }
+    if ([int]$Data.Odd) {
+        $n = @(if ($Data.PSObject.Properties['Rows']) { foreach ($r in @($Data.Rows)) { if ($r.Id -in 'E34', 'E35' -and $r.Ampel -eq 'Rot' -and [string]$r.Details -match '^\d\d\.\d\d\.\d{4} \d\d:\d\d:\d\d') {
+            $at = $Matches[0]; $t = (([string]$r.Fund) -replace '[^\w\s.\\{}-]', ' ' -replace '\s+', ' ').Trim(); if ($t.Length -gt 60) { $t = $t.Substring(0, 60) }
+            "$(if ($r.Id -eq 'E34') { 'Dienst' } else { 'Aufgabe' }) $t vom $at" } } })
+        $n = @($n | Sort-Object -Unique)
+        # Nur vollständig oder gar nicht: Was hier fehlt, könnte niemand prüfen
+        if ($n.Count -eq [int]$Data.Odd -and $n.Count -le 5 -and ($n -join ', ').Length -le 300) { "Rot|verdächtige neue Dienste oder Aufgaben: $($n -join ', ')" } else { "Rot|verdächtige neue Dienste oder Aufgaben ($([int]$Data.Odd))" }
+    }
 }
 
 $script:DUDhcpDnsBlock = @'

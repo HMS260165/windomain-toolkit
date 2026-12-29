@@ -57,11 +57,11 @@ function Get-DUIntrusionCheck {
     $area = 'Angriff von außen'; $known = @((Get-DULogAnalysisSettings $cfg).KnownAddresses | Where-Object { $_ }) -join ','
     Write-DULog "Angriffsprüfung: $(@($ComputerName).Count) Computer, $Days Tage …"
     $new = @{}; $order = @{ Rot = 0; Gelb = 1; Info = 2 }
-    foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock ([scriptblock]::Create($script:DUIntrusionBlock)) -ArgumentList @($Days, $known) -Credential $Credential)) {
+    foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock ([scriptblock]::Create($script:DUIntrusionBlock)) -ArgumentList @($Days, $known, $false, $script:DUOriginBlock, [string[]]@(Get-DUOriginProof)) -Credential $Credential)) {
         $pc = (([string]$r.ComputerName) -split '\.')[0].ToUpper(); $d = $null; $err = [string]$r.Error
         if ($r.Ok -and $r.Data) { try { $d = [string]$r.Data.Json | ConvertFrom-Json } catch { $err = 'Antwort unlesbar' } }
         if (-not $d) { New-DUExposureRow $pc 'Gelb' $area 'Nicht geprüft' $err 'Computer einschalten, WinRM und Adminrechte prüfen, dann erneut prüfen.' 'E99' $Days; continue }
-        $new[$pc] = @(Get-DUIntrusionReason $d)
+        $new[$pc] = @(Get-DUIntrusionReason $d); if ($d.PSObject.Properties['Proof']) { Add-DUOriginProof $pc $d.Proof }
         $amp = if ([int]$d.Ok) { 'Rot' } elseif ([string]$d.Far -or [int]$d.Bad -or [int]$d.Maybe -or -not $d.Read) { 'Gelb' } else { 'Info' }
         New-DUExposureRow $pc $amp $area 'Ergebnis' (Get-DUIntrusionVerdict $d) '' 'E00' $Days
         foreach ($x in @($d.Rows | Sort-Object { $order[[string]$_.Ampel] }, Id)) {
