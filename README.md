@@ -596,6 +596,17 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.12.1: Protokoll von ActiveImage Protector richtig auslesen
+
+- **Protokoll je Auftrag:** Die Prüfung liest jetzt die Protokolldateien von ActiveImage Protector (`Logs\VMBackup` und `Logs\Backup` im Programmordner), sonst `aip.log`, sonst wie bisher das Windows-Ereignisprotokoll. Dort stehen Erfolge nur, wenn es in AIP eingeschaltet ist. Die Zeiten in AIP sind UTC und werden umgerechnet.
+- **Es zählt nur das Ende eines Auftrags:** Exit Code 0 ist erfolgreich, -2 eine Warnung, alles andere ein Fehler. Der Beginn (*Creating image using*) und der Zusatz *0 (Vorgang erfolgreich)* zählen nicht mehr als Erfolg.
+- **Überprüfung ist keine Sicherung:** Eine erfolgreiche Image-Überprüfung zählt nicht als Sicherung. Schlägt sie nach einer Sicherung fehl, wird es gelb.
+- **Laufende und wartende Aufträge** sind weder Fehler noch Erfolg und werden höchstens gelb angezeigt. Nach 24 Stunden ohne Ende zählt wieder die letzte fertige Sicherung.
+- **Abgebrochene Sicherungen** (Ereignis 1201, Neustart während der Sicherung) gelten als fehlgeschlagen. Ein fehlgeschlagener Auftrag bleibt rot, auch wenn danach ein anderer Auftrag erfolgreich war.
+- **VMs in Auftragsnamen:** Auch Namen wie `HOST_VM_VM Backup` werden der VM zugeordnet.
+- **Lizenz (B12):** Hinweis, wenn die AIP-Lizenz in höchstens 30 Tagen abläuft oder die Online-Aktivierung fehlschlägt. Gelb erst ab 3 Tagen vor dem Ablauf, weil der Hersteller Lizenzen meist selbst verlängert.
+- Hosts mit `Host-Sicherung.cmd`: nach dem Update dort einmal neu ausführen, damit auch der Host die neue Auswertung nutzt.
+
 ## Neu in v5.12.0: Dienste und Aufgaben von Ninite nur noch als Hinweis
 
 - **Loganalyse, neuer Dienst (L18)** und **Angriffsprüfung (E34, E35)**: Stammt die gestartete Datei nachweislich von Ninite, zählt der Eintrag nicht mehr als Gelb oder Rot. Er bleibt als Hinweis sichtbar, in der Loganalyse als Zeile **L87**.

@@ -74,6 +74,7 @@ $data = & $script:BackupBlock
 if ($Action -ne 'Send') {
     Write-Host "`nSicherung auf diesem Host:"
     Get-DUBackupFindings -Data @($data) -NoHost | Where-Object { $_.Id -ne 'B04' } | Format-List Ampel, Pruefung, Wert, Empfehlung | Out-String -Width 150 | Write-Host
+    if ($data.Aip) { Write-Host "Gelesene Protokolldateien von ActiveImage Protector: $(if (@($data.Aip.LogFile).Count) { @($data.Aip.LogFile) -join ', ' } else { 'keine gefunden, ausgewertet wird nur das Windows-Ereignisprotokoll' })" }
 }
 $bad = 0
 $rows = foreach ($vm in Get-HvVm) {
