@@ -596,6 +596,12 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.12.2: alte oder nie eingerichtete Windows Server-Sicherung
+
+- **Nie eingerichtet:** Ist auf einem Server nur das Feature *Windows Server-Sicherung* installiert, aber keine Sicherung eingerichtet, zählt es nicht mehr als fehlgeschlagene Sicherung. Gibt es auch sonst keine Sicherung, bleibt der Server rot.
+- **Veraltet:** Ist eine andere Sicherung nachweislich aktuell (Veeam, ActiveImage Protector oder der Host), ist eine alte Windows Server-Sicherung nur noch ein Hinweis, auch wenn ihr Zeitplan noch aktiv ist. Lief sie in den letzten 30 Tagen noch erfolgreich, wird es gelb. Ohne diesen Nachweis bleibt es rot.
+- **Virtuelle Server** mit veralteter eigener Windows-Sicherung werden jetzt zusätzlich über ihren Host bewertet.
+
 ## Neu in v5.12.1: Protokoll von ActiveImage Protector richtig auslesen
 
 - **Protokoll je Auftrag:** Die Prüfung liest jetzt die Protokolldateien von ActiveImage Protector (`Logs\VMBackup` und `Logs\Backup` im Programmordner), sonst `aip.log`, sonst wie bisher das Windows-Ereignisprotokoll. Dort stehen Erfolge nur, wenn es in AIP eingeschaltet ist. Die Zeiten in AIP sind UTC und werden umgerechnet.
