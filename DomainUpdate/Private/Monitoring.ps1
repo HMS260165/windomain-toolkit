@@ -641,7 +641,7 @@ function Get-DUHostBackupFinding {
     }
     $rows = @(Get-DUBackupFindings -Data @($HostData) -Settings $Settings -Now $Now -NoHost)
     $rank = @{ 'Grün' = 0; 'Gelb' = 1; 'Rot' = 2 }
-    $best = @($rows | Where-Object { $_.Id -in 'B01', 'B02', 'B09' } | Sort-Object { $rank[[string]$_.Ampel] })[0]
+    $best = @($rows | Where-Object { $_.Id -in 'B01', 'B02', 'B09' -and $_.Ampel -ne 'Info' } | Sort-Object { $rank[[string]$_.Ampel] })[0]
     if (-not $best) { $best = @($rows | Where-Object Id -eq 'B03')[0] }
     if (-not $best) { return & $R 'Rot' "Weder in der VM noch auf dem Host $hs wurde eine Sicherung gefunden" "Sicherung auf $hs oder in der VM einrichten. Sichert ein anderer Computer diese VM, dessen Namen in der Konfiguration unter Monitoring.BackupHost eintragen." $script:DUMonDocs.Wsb }
     $txt = "auf $hs, $($best.Pruefung): $($best.Wert)"
@@ -671,16 +671,20 @@ function Get-DUBackupFindings {
         if ($d.Error -and $d.PSObject.Properties['HostOnly']) { continue }   # steht schon bei den VMs
         if ($d.Error) { & $R 'B00' 'Erreichbarkeit' 'Gelb' $d.Error 'WinRM prüfen.' ''; continue }
         $found = $false
-        if ($d.Wsb -and ($d.Wsb.LastSuccess -or $d.Wsb.LastTime)) {
-            $found = $true
-            $ls = $null; try { if ($d.Wsb.LastSuccess -and ([datetime]$d.Wsb.LastSuccess).Year -gt 2000) { $ls = [datetime]$d.Wsb.LastSuccess } } catch { }
-            $age = Get-DUBackupAge $ls $Settings $Now $max; $h = $age.Hours
-            $bad = ([string]$d.Wsb.LastResult -notin '', '0')
-            $amp = 'Grün'; $rec = ''
-            if (-not $ls -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzte erfolgreiche Sicherung älter als $max Stunden$(if ($Settings.BackupSkipFreeDays) { " an Arbeitstagen" }): Sicherungsziel, Zeitplan und Ereignisprotokoll (Microsoft-Windows-Backup) prüfen." }
-            elseif ($bad) { $amp = 'Gelb'; $rec = "Letzter Lauf mit Fehler $($d.Wsb.LastResult): $($d.Wsb.Detailed)" }
-            & $R 'B01' 'Windows Server-Sicherung' $amp "letzte erfolgreiche: $(if ($ls) { $ls.ToString('dd.MM.yyyy HH:mm') + $age.Note } else { 'keine' }), $($d.Wsb.Versions) Versionen, nächste: $(if ($d.Wsb.Next) { ([datetime]$d.Wsb.Next).ToString('dd.MM.yyyy HH:mm') } else { 'nicht geplant' })" $rec $script:DUMonDocs.Wsb
+        # Windows Server-Sicherung: Ist nur das Feature installiert und nie etwas eingerichtet, liefert Windows Datumswerte aus dem Jahr 1. Das zählt nicht als Sicherung.
+        $wsb = $null; $real = { param($t) try { if ($t -and ([datetime]$t).Year -gt 2000) { [datetime]$t } } catch { } }
+        if ($d.Wsb) {
+            $ls = & $real $d.Wsb.LastSuccess; $nx = & $real $d.Wsb.Next
+            if ($ls -or $nx -or (& $real $d.Wsb.LastTime)) {
+                $age = Get-DUBackupAge $ls $Settings $Now $max; $h = $age.Hours
+                $bad = ([string]$d.Wsb.LastResult -notin '', '0')
+                $wsb = @{ Amp = 'Grün'; Rec = ''; Last = $ls; Next = $nx; Val = "letzte erfolgreiche: $(if ($ls) { $ls.ToString('dd.MM.yyyy HH:mm') + $age.Note } else { 'keine' }), $($d.Wsb.Versions) Versionen, nächste: $(if ($nx) { $nx.ToString('dd.MM.yyyy HH:mm') } else { 'nicht geplant' })" }
+                if (-not $ls -or $h -gt $max) { $wsb.Amp = 'Rot'; $wsb.Rec = "Letzte erfolgreiche Sicherung älter als $max Stunden$(if ($Settings.BackupSkipFreeDays) { " an Arbeitstagen" }): Sicherungsziel, Zeitplan und Ereignisprotokoll (Microsoft-Windows-Backup) prüfen." }
+                elseif ($bad) { $wsb.Amp = 'Gelb'; $wsb.Rec = "Letzter Lauf mit Fehler $($d.Wsb.LastResult): $($d.Wsb.Detailed)" }
+                if ($wsb.Amp -ne 'Rot') { $found = $true }
+            }
         }
+        $proof = ''   # andere Sicherung dieses Computers, deren aktueller Erfolg nachgewiesen ist
         if (@($d.Veeam).Count) {
             $found = $true
             $last = @($d.Veeam | Sort-Object Time -Descending)[0]
@@ -690,6 +694,7 @@ function Get-DUBackupFindings {
             if ($last.Result -eq 'Failed' -or $h -gt $max) { $amp = 'Rot'; $rec = "Letzter Veeam-Lauf fehlgeschlagen oder letzte erfolgreiche Sicherung älter als $max Stunden$(if ($Settings.BackupSkipFreeDays) { " an Arbeitstagen" }): Veeam-Konsole prüfen." }
             elseif ($last.Result -eq 'Warning') { $amp = 'Gelb'; $rec = 'Letzter Lauf mit Warnung: Details in der Veeam-Konsole.' }
             $doc = if ($last.Log -eq 'Veeam Backup') { $script:DUMonDocs.VeeamVbr } else { $script:DUMonDocs.Veeam }
+            if ($amp -eq 'Grün') { $proof = 'Veeam' }
             & $R 'B02' "Veeam ($($last.Log))" $amp "letzter Lauf $(([datetime]$last.Time).ToString('dd.MM.yyyy HH:mm')): $($last.Result)$(if ($lastOk) { ", letzte erfolgreiche $(([datetime]$lastOk.Time).ToString('dd.MM.yyyy HH:mm'))$($age.Note)" })" $rec $doc
         }
         elseif (@($d.VeeamSvc).Count) { $found = $true; & $R 'B02' 'Veeam' 'Gelb' "Dienst vorhanden ($(@($d.VeeamSvc) -join ', ')), aber kein Auftragsende (Ereignis 190) im Protokoll" 'Prüfen, ob Sicherungsaufträge eingerichtet sind und laufen.' $script:DUMonDocs.Veeam }
@@ -700,7 +705,7 @@ function Get-DUBackupFindings {
             $svcTxt = if (@($a.Services).Count) { @($a.Services) -join ', ' } else { 'kein Dienst gefunden' }
             if (-not $a.Running) { & $R 'B09' $nm 'Rot' "Dienst läuft nicht: $svcTxt" 'Dienst "ActiveImage Protector Service" starten (Starttyp Automatisch) - ohne Dienst laufen keine geplanten Sicherungen.' $script:DUMonDocs.Aip }
             elseif (-not $v.Any) { & $R 'B09' $nm 'Gelb' "Dienst läuft ($svcTxt), aber kein Sicherungsergebnis im Ereignisprotokoll der letzten 31 Tage" 'Ergebnis in der AIP-Konsole unter Dashboard > Aufgabenprotokoll prüfen; ggf. Ereignisprotokoll-Ausgabe in den Benachrichtigungseinstellungen einschalten.' $script:DUMonDocs.Aip }
-            else { & $R 'B09' $nm $v.Amp $v.Text $v.Rec $script:DUMonDocs.Aip }
+            else { if ($v.Amp -eq 'Grün') { $proof = $nm }; & $R 'B09' $nm $v.Amp $v.Text $v.Rec $script:DUMonDocs.Aip }
             if (-not $NoHost) { Get-DUAipLicenseFinding $a $pc $Now }
         }
         foreach ($fh in @($d.FileHistory)) {
@@ -748,6 +753,17 @@ function Get-DUBackupFindings {
             if ($best -and (-not $hn -or ($best.Ev.Result -in 'Success', 'Warning' -and (Get-DUBackupAge $best.Ev.Time $Settings $Now $max).Hours -le $max))) { $hn = [string]$best.From.Name; $src = $best.From }
         }
         $hf = @(if ($hn) { Get-DUHostBackupFinding -Entry $d -HostName $hn -HostData $src -Settings $Settings -Now $Now })
+        if ($hf.Count -and $hf[0].Ampel -eq 'Grün') { $proof = "Host $(($hn -split '\.')[0].ToUpper())" }
+        if ($wsb) {
+            # Veraltete Windows-Sicherung neben einer nachgewiesenen anderen: kein Ausfall. Lief sie im letzten Monat noch, ist es eine zweite Sicherung, die gerade ausfällt.
+            if ($wsb.Amp -eq 'Rot' -and $proof) {
+                $wsb.Amp = $(if ($wsb.Last -and ($Now - $wsb.Last).TotalDays -le 30) { 'Gelb' } else { 'Info' })
+                $wsb.Rec = "Dieser Computer wird aktuell anders gesichert ($proof). $(if ($wsb.Amp -eq 'Gelb') { 'Die zusätzliche Windows Server-Sicherung fällt aber seit Kurzem aus: Ziel und Zeitplan prüfen.' } elseif ($wsb.Next) { 'Der alte Zeitplan der Windows Server-Sicherung ist noch aktiv: abschalten, wenn er nicht mehr gebraucht wird.' } else { 'Die Windows Server-Sicherung wird offenbar nicht mehr verwendet.' })"
+            }
+            & $R 'B01' 'Windows Server-Sicherung' $wsb.Amp $wsb.Val $wsb.Rec $script:DUMonDocs.Wsb
+            $found = $true
+            if ($hf.Count -and $hf[0].Wert -like 'Weder in der VM*') { $hf = @() }   # steht schon in der Zeile darüber
+        }
         # Nirgends eine andere Sicherung: Eine aktuelle AD-Kopie gilt dann als Datensicherung. Eine andere, die fehlschlägt oder zu alt ist, bleibt rot.
         $only = $adc -and $adc.Amp -ne 'Rot' -and -not $found -and (-not $hf.Count -or $hf[0].Wert -like 'Weder in der VM*')
         if ($adc) {
