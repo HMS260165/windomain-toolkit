@@ -161,3 +161,20 @@ function Split-DUPsScript([string]$Json, [string]$Computer) {
     $sum = { param($l) $n = 0; foreach ($x in $l) { $n += [int]$x.N }; $n }
     [pscustomobject]@{ Own = $own; Win = $win; Other = $other; OwnCount = (& $sum $own); WinCount = (& $sum $win); OtherCount = (& $sum $other) + [int]$o.Rest; Capped = [bool]$o.Capped }
 }
+
+# Herkunft neuer Dienste und Aufgaben (ab 5.12): Der Prüfblock ($script:DUOriginBlock, ExposureBlocks.ps1) prüft auf dem Zielcomputer die Signatur des Herstellers.
+# Ninite löscht seine Dateien nach der Installation. Darum merkt sich das Toolkit jede bestandene Prüfung 40 Tage lang, und zwar nur für genau diesen Eintrag:
+# Zeile = Hersteller, Computer, Sekunde, Name, Befehl (mit Tabulator getrennt). Andere Einträge und andere Computer werden damit nie freigesprochen.
+function Get-DUOriginProofPath { Join-Path $script:ModuleRoot 'Config\Herkunft.json' }
+function Get-DUOriginProof {
+    $f = Get-DUOriginProofPath; if (-not (Test-Path -LiteralPath $f)) { return }
+    $min = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - 40 * 86400
+    try { foreach ($l in @(([IO.File]::ReadAllText($f) | ConvertFrom-Json).Zeilen)) { $x = ([string]$l).Split("`t"); if ($x.Count -eq 5 -and [long]$x[2] -gt $min) { [string]$l } } } catch { }
+}
+function Add-DUOriginProof([string]$Computer, [string[]]$Lines) {
+    # Ein Computer kann nur für sich selbst aussagen
+    $pc = ($Computer -split '\.')[0].ToUpperInvariant(); $old = @(Get-DUOriginProof)
+    $new = @($Lines | Where-Object { $_ -and $_ -match '^(Ninite|Ninite Agent)\t([^\t]+)\t\d{1,11}\t[^\t]*\t[^\t]+$' -and ($Matches[2] -eq $pc -or ($pc.Length -gt 15 -and $Matches[2] -eq $pc.Substring(0, 15))) -and $old -cnotcontains $_ })
+    if (-not $new.Count) { return }
+    try { [IO.File]::WriteAllText((Get-DUOriginProofPath), (ConvertTo-Json -Compress -InputObject @{ Zeilen = @($old + $new | Select-Object -Last 300) })) } catch { Write-DULog "Herkunft merken: $($_.Exception.Message)" 'WARN' }
+}
