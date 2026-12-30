@@ -3159,7 +3159,8 @@ function Add-DUComplianceSnapshot {
             Date = $now; Computer = $short; Status = $s.Status; Mode = if ($ScanOnly) { 'Scan' } else { 'Install' }
             Pending = $pending.Count; PendingP1 = @($pending | Where-Object Priority -eq 'P1 Sofort').Count; Installed = $installed.Count
             RebootRequired = [bool]$s.RebootRequired; OSBuild = $s.OSBuild
-            UpToDate = ($s.Status -in 'Success', 'Partial' -and $pending.Count -eq 0)
+            # Scheiterte die Suche (Windows Update oder winget), ist 'nichts offen' keine Aussage
+            UpToDate = ($s.Status -in 'Success', 'Partial' -and $pending.Count -eq 0 -and -not $s.Error)
         }
     }
     $rows | Export-Csv -Path $f -Append -NoTypeInformation -Delimiter ';' -Encoding UTF8
