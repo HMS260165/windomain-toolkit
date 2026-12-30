@@ -111,7 +111,8 @@ $r = [ordered]@{ User = [Security.Principal.WindowsIdentity]::GetCurrent().Name;
 $cand = @(Get-ChildItem "$env:ProgramFiles\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe" -ErrorAction SilentlyContinue |
     Sort-Object { $v = $null; if ([version]::TryParse(($_.Directory.Name -split '_')[1], [ref]$v)) { $v } else { [version]'0.0' } } -Descending | ForEach-Object FullName)
 foreach ($p in $cand) {
-    try { $v = & $p --version 2>&1 | Select-Object -First 1; if ($LASTEXITCODE -eq 0 -and "$v" -match '\d+\.\d+') { $r.Winget = $p; $r.WingetVersion = "$v".Trim(); break } else { $r.WingetError = ('{0} startet nicht (0x{1:X8})' -f $p, $LASTEXITCODE) } } catch { $r.WingetError = $_.Exception.Message }
+    # erst alles lesen, dann auswerten (wie Test-WingetExe im Worker), sonst stimmt der Rückgabewert nicht
+    try { $v = @(& $p --version 2>&1 | ForEach-Object { "$_" }); $code = $LASTEXITCODE; $v = @($v | Where-Object { $_ -match '^\s*v?\d+\.\d+' })[0]; if ($code -eq 0 -and $v) { $r.Winget = $p; $r.WingetVersion = "$v".Trim(); break } else { $r.WingetError = ('{0} startet nicht (0x{1:X8})' -f $p, $code) } } catch { $r.WingetError = $_.Exception.Message }
 }
 if (-not $cand) { $r.WingetError = 'nicht vorhanden' }
 if ($Cache) { $r.Cache = [bool](Test-Path -LiteralPath $Cache -ErrorAction SilentlyContinue) }

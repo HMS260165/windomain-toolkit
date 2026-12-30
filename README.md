@@ -596,6 +596,13 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.12.3: winget wird wieder zuverlässig erkannt
+
+- **Fehler behoben:** Update-Läufe und Suchen meldeten „winget vorhanden, startet aber im SYSTEM-Kontext nicht“, obwohl winget in Ordnung war. Der Worker beendete winget bei der Versionsabfrage zu früh und hielt das für einen Fehler. Auf betroffenen Computern fehlten deshalb die Programm-Updates über winget, Windows-Updates liefen normal. Eine Reparatur des App-Installers ist dafür nicht nötig.
+- **Startet winget wirklich nicht,** steht jetzt der Fehlercode in der Meldung.
+- **Patchstand:** Scheitert die Suche nach Updates, gilt der Computer nicht mehr als aktuell, nur weil nichts gefunden wurde. Einzelne Computer können dadurch gelb oder rot werden.
+- Der Worker (3.7.1) aktualisiert sich beim nächsten Lauf vom Server aus.
+
 ## Neu in v5.12.2: alte oder nie eingerichtete Windows Server-Sicherung
 
 - **Nie eingerichtet:** Ist auf einem Server nur das Feature *Windows Server-Sicherung* installiert, aber keine Sicherung eingerichtet, zählt es nicht mehr als fehlgeschlagene Sicherung. Gibt es auch sonst keine Sicherung, bleibt der Server rot.

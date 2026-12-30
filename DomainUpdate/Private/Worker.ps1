@@ -15,8 +15,8 @@ param(
     [switch]$Scheduled
 )
 
-# DU-WORKER-VERSION: 3.7.0
-$WorkerVersion = '3.7.0'
+# DU-WORKER-VERSION: 3.7.1
+$WorkerVersion = '3.7.1'
 
 $ErrorActionPreference = 'Stop'
 $suffix     = if ($Scheduled) { '-scheduled' } else { '' }
@@ -608,10 +608,17 @@ function Get-WingetCodeInfo([int64]$Code) {
 
 function Test-WingetExe([string]$Path) {
     # Startet winget.exe testweise; im SYSTEM-Kontext kann eine ältere/kaputte Version mit 0xC0000135 abbrechen
+    # Erst die ganze Ausgabe holen, dann auswerten: "| Select-Object -First 1" direkt am Aufruf beendet winget nach der ersten Zeile, und Windows
+    # PowerShell meldet dann meist den Code -1, obwohl winget in Ordnung ist. Unter 'Stop' würde außerdem schon eine Zeile auf stderr abbrechen.
+    $ErrorActionPreference = 'Continue'
+    $script:WingetTest = ''
     try {
-        $v = & $Path --version 2>&1 | Select-Object -First 1
-        if ($LASTEXITCODE -eq 0 -and "$v" -match 'v?\d+\.\d+') { return "$v".Trim() }
-    } catch { }
+        $all = @(& $Path --version 2>&1 | ForEach-Object { "$_".Trim() })
+        $code = $LASTEXITCODE
+        $v = @($all | Where-Object { $_ -match '^v?\d+\.\d+' })[0]
+        if ($code -eq 0 -and $v) { return $v }
+        $script:WingetTest = "Code $(if ($null -eq $code) { '?' } else { '0x{0:X8}' -f $code }) $(@($all | Where-Object { $_ }) -join ' ')".Trim()
+    } catch { $script:WingetTest = $_.Exception.Message }
     $null
 }
 
@@ -628,9 +635,9 @@ function Get-WingetPath {
     foreach ($p in @($cand | Select-Object -Unique)) {
         $ver = Test-WingetExe $p
         if ($ver) { $script:WingetVersion = $ver; return $p }
-        Write-WLog "winget unter $p startet nicht, versuche nächste Version." 'WARN'
+        Write-WLog "winget unter $p startet nicht ($($script:WingetTest)), versuche nächste Version." 'WARN'
     }
-    if ($cand) { $script:WingetMissingReason = 'winget vorhanden, startet aber im SYSTEM-Kontext nicht (App-Installer über Microsoft Store oder Repair-WinGetPackageManager -AllUsers aktualisieren)' }
+    if ($cand) { $script:WingetMissingReason = 'winget vorhanden, startet aber im SYSTEM-Kontext nicht (App-Installer über Microsoft Store oder Repair-WinGetPackageManager -AllUsers aktualisieren). ' + $script:WingetTest }
     else { $script:WingetMissingReason = 'winget nicht gefunden: App-Installer ist für diesen PC nicht bereitgestellt (Microsoft Store > App-Installer aktualisieren)' }
     return $null
 }
