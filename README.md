@@ -596,6 +596,12 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
+## Neu in v5.12.4: Loganalyse zählt fehlerfreie Laufwerke nicht mehr als Fehler
+
+- **Fehler behoben:** Die Loganalyse meldete „Dateisystemfehler (NTFS beschädigt)“ (L02) rot, obwohl Windows nur bestätigt hatte, dass das Laufwerk fehlerfrei ist (Ereignis 98 als Information, zum Beispiel nach jedem Start). Gezählt wird das Ereignis 98 jetzt nur noch, wenn Windows es als Warnung oder Fehler schreibt. Echte Dateisystemfehler (55, 137, 140) meldet die Regel wie bisher.
+- Die Ereignissuche zu einer Meldung zeigt dieselbe Auswahl.
+- Liste der Prüfsummen eigener Skripte ergänzt, damit Protokolle der Vorversionen nicht als fremde Skripte gelten.
+
 ## Neu in v5.12.3: winget wird wieder zuverlässig erkannt
 
 - **Fehler behoben:** Update-Läufe und Suchen meldeten „winget vorhanden, startet aber im SYSTEM-Kontext nicht“, obwohl winget in Ordnung war. Der Worker beendete winget bei der Versionsabfrage zu früh und hielt das für einen Fehler. Auf betroffenen Computern fehlten deshalb die Programm-Updates über winget, Windows-Updates liefen normal. Eine Reparatur des App-Installers ist dafür nicht nötig.

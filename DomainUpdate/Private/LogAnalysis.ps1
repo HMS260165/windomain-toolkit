@@ -35,7 +35,7 @@ $script:DULogRules = @(
        Q = @(@{ L = 'System'; P = @('disk'); I = @(7, 11, 51, 153) }); G = @(0)
        Empfehlung = 'Datenträger prüfen (SMART-Werte, Herstellertool), Sicherung kontrollieren und Austausch planen. Bei RAID den Controller-Status prüfen.'; Doku = 'Chkdsk' }
     @{ Id = 'L02'; Bereich = 'Hardware';   Pruefung = 'Dateisystemfehler (NTFS beschädigt)'; Rolle = 'Alle'; Gelb = 1; Rot = 3
-       Q = @(@{ L = 'System'; P = @('Ntfs', 'Microsoft-Windows-Ntfs'); I = @(55, 98, 137, 140) }); G = @()
+       Q = @(@{ L = 'System'; P = @('Ntfs', 'Microsoft-Windows-Ntfs'); I = @(55, 137, 140) }, @{ L = 'System'; P = @('Ntfs', 'Microsoft-Windows-Ntfs'); I = @(98); V = @(1, 2, 3) }); G = @()   # 98 als Information heißt „Volume ist fehlerfrei“ und zählt nicht
        Empfehlung = 'chkdsk /scan auf dem betroffenen Laufwerk ausführen (bei Bedarf /f beim nächsten Neustart). Vorher Sicherung prüfen.'; Doku = 'Chkdsk' }
     @{ Id = 'L03'; Bereich = 'Hardware';   Pruefung = 'Hardwarefehler (WHEA: CPU, Arbeitsspeicher, PCIe)'; Rolle = 'Alle'; Gelb = 1; Rot = 3
        Q = @(@{ L = 'System'; P = @('Microsoft-Windows-WHEA-Logger'); I = @(1, 17, 18, 19, 46, 47) }); G = @()
@@ -419,7 +419,7 @@ function Search-DUEventLog {
         if (-not $r) { throw "Regel $Rule unbekannt (Get-DULogRule)." }
         $rows = @(foreach ($q in @($r.Q)) {
                 $a = @{ ComputerName = $ComputerName; LogName = @($q.L); Id = @($q.I); Hours = $Hours; MaxEvents = $MaxEvents }
-                if (@($q.P).Count) { $a.ProviderName = @($q.P) }; if ($Text) { $a.Text = $Text }; if ($Credential) { $a.Credential = $Credential }
+                if (@($q.P).Count) { $a.ProviderName = @($q.P) }; if ($q.V) { $a.Level = @(foreach ($v in @($q.V)) { @('', 'Kritisch', 'Fehler', 'Warnung')[[int]$v] }) }; if ($Text) { $a.Text = $Text }; if ($Credential) { $a.Credential = $Credential }
                 Search-DUEventLog @a })
         return @($rows | Sort-Object Computer, @{ e = { $_.Zeit }; Descending = $true })
     }
