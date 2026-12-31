@@ -4117,6 +4117,7 @@ function Install-DURsatTools {
 }
 
 . (Join-Path $PSScriptRoot 'Private\DomainDoc.ps1')
+. (Join-Path $PSScriptRoot 'Private\SubnetScan.ps1')
 . (Join-Path $PSScriptRoot 'Private\AvDetect.ps1')
 . (Join-Path $PSScriptRoot 'Private\Extras.ps1')
 . (Join-Path $PSScriptRoot 'Private\Policy.ps1')

@@ -2501,7 +2501,7 @@ $ddViews = [ordered]@{
     'Änderungen seit letztem Scan' = @{ P = 'Changes'; C = 'Kind', 'IP', 'Name', 'Mac', 'Vendor', 'Type', 'Detail', 'Time' }
     'Bekannte Geräte (Freigabe)' = @{ P = '_Known'; C = 'Key', 'IP', 'Name', 'Vendor', 'Type', 'Approved', 'Note', 'FirstSeen', 'LastSeen' }
     'Drucker (SNMP)'             = @{ P = '_Printers'; C = 'IP', 'Name', 'Model', 'Serial', 'PageCount', 'Supplies', 'SnmpLocation', 'WebUrl' }
-    'Netze'                      = @{ P = 'Networks'; C = 'Network', 'Source', 'GatewayStatus', 'Scanned', 'Devices' }
+    'Netze'                      = @{ P = 'Networks'; C = 'Network', 'Source', 'GatewayStatus', 'Scanned', 'ScannedBy', 'Devices', 'ScanNote' }
     'Gateways'                   = @{ P = 'Gateways'; C = 'IP', 'Name', 'Mac', 'Reachable', 'Networks', 'Source', 'OpenPorts', 'WebUrl' }
     'Domänencontroller / FSMO'   = @{ P = 'DomainControllers'; C = 'Name', 'IP', 'Site', 'OS', 'GlobalCatalog', 'FSMO' }
     'Standorte / Subnetze'       = @{ P = 'Sites'; C = 'Name', 'Subnets', 'Servers' }
@@ -2546,7 +2546,7 @@ function Update-DdView {
     if ($v.P -in 'Network', 'Gateways', '_Printers') {
         foreach ($r in @($rows)) { if ($r -and -not $r.WebUrl) { $r | Add-Member -NotePropertyName WebUrl -NotePropertyValue ((Get-DUWebUrl -IP $r.IP -OpenPorts $r.OpenPorts) -join ' ') -Force } }
     }
-    $heads = @{ WebUrl = 'Weboberfläche (Doppelklick)'; Network = 'Netz'; IsGateway = 'Gateway'; Source = 'Quelle'; GatewayStatus = 'Gateway'; Scanned = 'gescannt'; Devices = 'Geräte'; Reachable = 'erreichbar'; Networks = 'Netze'; Router = 'Gateway'; IP = 'IP'; Mac = 'MAC'; Type = 'Typ'; InAD = 'im AD'; OpenPorts = 'offene Ports'; Site = 'Standort'; OS = 'Betriebssystem'; GlobalCatalog = 'GC'; FSMO = 'FSMO-Rollen'
+    $heads = @{ WebUrl = 'Weboberfläche (Doppelklick)'; Network = 'Netz'; IsGateway = 'Gateway'; Source = 'Quelle'; GatewayStatus = 'Gateway'; Scanned = 'gescannt'; ScannedBy = 'gescannt von'; ScanNote = 'Hinweis'; Devices = 'Geräte'; Reachable = 'erreichbar'; Networks = 'Netze'; Router = 'Gateway'; IP = 'IP'; Mac = 'MAC'; Type = 'Typ'; InAD = 'im AD'; OpenPorts = 'offene Ports'; Site = 'Standort'; OS = 'Betriebssystem'; GlobalCatalog = 'GC'; FSMO = 'FSMO-Rollen'
                 Subnets = 'Subnetze'; Servers = 'Server'; Path = 'OU'; Users = 'Benutzer'; Computers = 'Computer'; Gpos = 'GPOs'; BlockInheritance = 'Vererbung blockiert'; Description = 'Beschreibung'
                 LinkedTo = 'verknüpft mit'; Created = 'erstellt'; Changed = 'geändert'; Enabled = 'aktiv'; LastLogon = 'letzte Anmeldung'; InactiveDays = 'Tage inaktiv'; PasswordNeverExpires = 'Kennwort läuft nie ab'
                 Department = 'Abteilung'; Scope = 'Bereich'; Members = 'Mitglieder'; MemberNames = 'Mitgliedsnamen'; Group = 'Gruppe'; Count = 'Anzahl'; Role = 'Rolle'; OSVersion = 'Version'; Mask = 'Maske'
@@ -2555,7 +2555,7 @@ function Update-DdView {
     foreach ($c in $v.C) {
         $col = New-Object System.Windows.Controls.DataGridTextColumn
         $col.Header = if ($heads[$c]) { $heads[$c] } else { $c }; $col.Binding = New-Object System.Windows.Data.Binding $c
-        if ($c -in 'MemberNames', 'LinkedTo', 'Gpos', 'Hinweis', 'Description', 'FSMO', 'OpenPorts', 'Comment', 'WebUrl') { $col.Width = New-Object System.Windows.Controls.DataGridLength(1, 'Star') }
+        if ($c -in 'MemberNames', 'LinkedTo', 'Gpos', 'Hinweis', 'Description', 'FSMO', 'OpenPorts', 'Comment', 'WebUrl', 'ScanNote') { $col.Width = New-Object System.Windows.Controls.DataGridLength(1, 'Star') }
         $ui.GridDd.Columns.Add($col)
     }
     $script:dd.Rows = @($rows | Where-Object { $_ }); $script:dd.Cols = $v.C
@@ -4945,7 +4945,7 @@ function Update-NetworkMapView {
         $box = New-Object System.Windows.Controls.Border; $box.Background = '#FAFBFD'; $box.BorderBrush = '#B26A00'; $box.BorderThickness = 2; $box.CornerRadius = 8; $box.Padding = '12,8'; $box.Margin = '4,0,4,0'
         $outer = New-Object System.Windows.Controls.StackPanel
         $h = New-Object System.Windows.Controls.TextBlock; $h.Text = "Netz $($s.Network)"; $h.FontSize = 16; $h.FontWeight = 'SemiBold'; $h.Foreground = '#B26A00'; [void]$outer.Children.Add($h)
-        $h2 = New-Object System.Windows.Controls.TextBlock; $h2.Text = "Gateway $(if ($s.Gateway) { $s.Gateway } else { '-' }) · $($s.Count) Geräte$(if (-not $s.Scanned) { ' · nicht gescannt' })$(if ($s.Source) { " · bekannt aus: $($s.Source)" })"; $h2.Foreground = '#666'; $h2.Margin = '0,0,0,8'; [void]$outer.Children.Add($h2)
+        $h2 = New-Object System.Windows.Controls.TextBlock; $h2.Text = "Gateway $(if ($s.Gateway) { $s.Gateway } else { '-' }) · $($s.Count) Geräte$(if (-not $s.Scanned) { ' · nicht gescannt' } elseif ($s.ScannedBy) { " · gescannt von $($s.ScannedBy)" })$(if ($s.Source) { " · bekannt aus: $($s.Source)" })$(if ($s.Note) { "`n$($s.Note)" })"; $h2.TextWrapping = 'Wrap'; $h2.Foreground = '#666'; $h2.Margin = '0,0,0,8'; [void]$outer.Children.Add($h2)
         $used = @(foreach ($c in $cats.Keys) { if (@(@($s.Groups[$c]) | Where-Object { & $match $_ }).Count) { $c } })
         $ug = New-Object System.Windows.Controls.Primitives.UniformGrid; $ug.Tag = [math]::Max(1, $used.Count); $ug.Columns = $ug.Tag; $m.Grids += $ug
         if (-not $used) { $nt = New-Object System.Windows.Controls.TextBlock; $nt.Text = 'keine Geräte gefunden'; $nt.Foreground = '#777'; [void]$ug.Children.Add($nt) }

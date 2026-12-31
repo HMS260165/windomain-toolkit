@@ -259,6 +259,22 @@ function Update-DUNetworkChanges {
     $oldMap = @{}; foreach ($o in @($Old | Where-Object { $_.Type -notlike '*keine Ping*' })) { $oldMap[(Get-DUDeviceKey $o)] = $o }
     $chg = New-Object System.Collections.Generic.List[object]
     $add = { param($kind, $d, $detail) $chg.Add([pscustomobject]@{ Kind = $kind; IP = $d.IP; Name = $d.Name; Mac = $d.Mac; Vendor = $d.Vendor; Type = $d.Type; Detail = $detail; Time = $now }) }
+    # Ein entferntes Netz liefert MAC-Adressen nur, wenn ein Computer dort scannt. Dasselbe Gerät soll trotzdem dasselbe bleiben (Freigabe, Notiz, Verlauf):
+    # gleiche IP und gleicher Name, ohne Namen gleiche erkannte Art. Geräte, von denen nichts weiter bekannt ist, werden nie zugeordnet.
+    $same = { param($a, $b) $x = (([string]$a.Name) -split '\.')[0]; $y = (([string]$b.Name) -split '\.')[0]
+        if ($x -or $y) { $x -eq $y } else { [string]$a.Type -and [string]$a.Type -notlike 'unbekannt*' -and (([string]$a.Type) -replace ' \(vermutet\)$') -eq (([string]$b.Type) -replace ' \(vermutet\)$') } }
+    foreach ($d in $live) {
+        $k = Get-DUDeviceKey $d; $ipk = 'IP:' + $d.IP
+        if ($k -eq $ipk) {
+            if ($known[$k]) { continue }
+            $m = @($known.Values | Where-Object { $_.Key -like 'MAC:*' -and $_.IP -eq $d.IP -and (& $same $d $_) } | Sort-Object LastSeen -Descending)[0]
+            if ($m) { $d.Mac = [string]$m.Mac; if (-not $d.Vendor) { $d.Vendor = [string]$m.Vendor } }
+        }
+        elseif (-not $known[$k] -and $known[$ipk] -and (& $same $d $known[$ipk])) {
+            $e = $known[$ipk]; $known.Remove($ipk); $e.Key = $k; $e.Mac = $d.Mac; $known[$k] = $e
+            if ($oldMap[$ipk]) { $oldMap[$k] = $oldMap[$ipk]; $oldMap.Remove($ipk) }
+        }
+    }
     $seen = @{}
     foreach ($d in $live) {
         $k = Get-DUDeviceKey $d; $seen[$k] = $true

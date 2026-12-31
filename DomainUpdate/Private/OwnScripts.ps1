@@ -55,6 +55,8 @@ function Get-DUOwnScriptSet {
     if ($script:DUOwnScripts -and $script:DUOwnScripts.Sig -eq $sig) { return , $script:DUOwnScripts.Set }
     $now = New-Object 'Collections.Generic.HashSet[string]'; $marks = @{ '#<AV-ERKENNUNG>#' = $script:AvDetectBlock.ToString(); '#<DIENSTKONTEN>#' = $script:LogonScanBlock.ToString() }
     foreach ($f in $files) { try { Add-DUOwnScript $now ([IO.File]::ReadAllText($f.FullName, [Text.Encoding]::UTF8)) $marks } catch { Write-DULog "Eigene Skripte: $($f.Name): $($_.Exception.Message)" 'WARN' } }
+    # Der Scan aus den Subnetzen setzt sein Skript aus Funktionen zusammen (SubnetScan.ps1), der ganze Text steht darum in keiner Datei
+    try { Add-DUOwnScript $now (Get-DUSubnetScanText) $marks } catch { Write-DULog "Eigene Skripte: Subnetz-Scan: $($_.Exception.Message)" 'WARN' }
     $set = New-Object 'Collections.Generic.HashSet[string]' (, [string[]]@($now))
     $list = Join-Path $script:ModuleRoot 'Private\EigeneSkripte.txt'
     if (Test-Path -LiteralPath $list) { foreach ($l in [IO.File]::ReadAllLines($list)) { if ($l -match '^[0-9A-F]{32}$') { [void]$set.Add($l) } } }

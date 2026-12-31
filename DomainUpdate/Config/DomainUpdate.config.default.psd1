@@ -186,6 +186,9 @@
         SnmpCommunity       = 'public'
         NotifyChanges       = $true        # neue unbekannte Geräte per Teams/Mail melden
         NotifyAllChanges    = $false       # zusätzlich IP-/Namens-/Dienständerungen und verschwundene Geräte melden
+        SubnetScan          = $true        # Netze ohne eigene Netzwerkkarte von einem verwalteten Computer dort scannen lassen (MAC, Hersteller, Gateway)
+        SubnetWorker        = @{}          # optional fest vorgeben, z. B. @{ '192.168.2.0/24' = 'PC-FILIALE01' } - leer = automatisch
+        SubnetGateway       = @{}          # optional fest vorgeben, z. B. @{ '192.168.2.0/24' = '192.168.2.1' } - leer = automatisch
     }
 
     # -------------------------------------------------------------------------
