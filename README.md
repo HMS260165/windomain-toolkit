@@ -597,13 +597,15 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
 
-## Neu in v5.13.0: weniger Fehlalarme bei Rot
+## Neu in v5.13.0: weniger Fehlalarme bei Rot, Netzwerkscan aus jedem Subnetz
 
 - **Loganalyse:** Die Grenzwerte gelten jetzt immer je 7 Tage. Bei längeren Zeiträumen zählt die schlimmste Woche, nicht die Summe. Ein Lauf über 31 Tage ist damit nicht mehr strenger als einer über 7 Tage. Ein kurzer Angriff irgendwo im Monat bleibt rot. Eigene Schwellen (`Thresholds`) gelten ebenso je 7 Tage.
 - **Kritische Updates (P1):** gelb mit Datum („wird rot am …“), nach 3 Tagen rot. Ist der Computer aus dem Internet erreichbar, sind sie in der Sicherheitsampel sofort rot. Die Frist zählt ab dem ersten Lauf, der das Update gemeldet hat.
 - **Virenschutz ausgeschaltet (L22):** Fehler beim Signatur-Update zählen nicht mehr mit, sie stehen gelb in der eigenen Zeile L29. Ist der Echtzeitschutz bei der Prüfung aus und kein anderer Virenschutz aktiv, ist L22 sofort rot.
 - **Virensignaturen veraltet:** Ist ein anderer Virenschutz statt Defender aktiv, wird das Alter der Defender-Signaturen nicht mehr gewertet.
 - **Schadsoftware gefunden (L21, E07, E39):** Belegt das Defender-Protokoll, dass jede Fundstelle gesäubert, in Quarantäne verschoben oder entfernt wurde, ist es nur noch ein Hinweis. Zugelassene, gescheiterte, zurückgeholte und erneut gefundene Funde bleiben rot, ebenso Funde nach einer Anmeldung aus dem Internet (E39).
+- **Netzwerkscan aus dem jeweiligen Netz:** Netze, in denen der Server nicht selbst steht, scannt ein verwalteter Windows-Computer von dort. Damit sind MAC-Adressen, Hersteller und Gateway sichtbar. Ohne passenden Computer läuft der Scan wie bisher, und beim Netz steht der Grund. Abschalten: `SubnetScan = $false` in der Config unter `Network`.
+- **Netzwerkplan:** NAS-Geräte, Virtualisierungshosts und FRITZ!Repeater werden richtig eingeordnet, unlesbare Gerätenamen und falsche DNS-Rückwärtseinträge stehen als Hinweis in der Dokumentation. NAS galten bisher oft als Windows und fehlten in der Prüfung der Netzwerkgeräte. Dort können deshalb neue gelbe oder rote Punkte erscheinen.
 
 ## Neu in v5.12.4: Loganalyse zählt fehlerfreie Laufwerke nicht mehr als Fehler
 
