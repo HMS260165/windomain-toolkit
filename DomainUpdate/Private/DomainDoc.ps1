@@ -349,8 +349,10 @@ function Invoke-DUNetworkScan {
         $isGw = $Gateway -contains $ip
         $type = if ($isGw) { 'Gateway/Router' }
                 elseif ($open -contains 9100 -or $open -contains 515 -or $open -contains 631) { 'Drucker' }
-                elseif ($open -contains 53 -and $open -contains 445) { 'Windows-Server (DNS/DC?)' }
+                elseif ($open -contains 53 -and $open -contains 445 -and $open -contains 135) { 'Windows-Server (DNS/DC?)' }
                 elseif ($open -contains 3389 -and $open -contains 445) { 'Windows (RDP)' }
+                # Dateifreigabe ohne RPC/WinRM, dafür SSH oder Weboberfläche: NAS oder Linux, kein Windows
+                elseif ($open -contains 445 -and -not @($open | Where-Object { $_ -in 135, 5985, 5986 }).Count -and @($open | Where-Object { $_ -in 22, 80, 443, 8080, 8443 }).Count) { 'Gerät mit Dateifreigabe (NAS/Linux)' }
                 elseif ($open -contains 445 -or $open -contains 135) { 'Windows' }
                 elseif ($open -contains 22 -and ($open -contains 80 -or $open -contains 443)) { 'Netzwerkgerät/Linux mit Weboberfläche' }
                 elseif ($open -contains 22) { 'Linux/Netzwerkgerät (SSH)' }
@@ -387,7 +389,8 @@ function Get-DUDomainDoc {
                Kommt ohne RSAT aus (.NET/ADSI, netsh, WMI). Ergebnis wird unter Cache\Domain\domain.json gespeichert.
     .PARAMETER NoNetworkScan  Netzwerkscan auslassen (schneller).
     .PARAMETER Subnet  Nur diese Netze scannen (z. B. 192.168.1.0/24). Ohne Angabe: alle bekannten Netze aus Netzwerkkarten,
-                       AD-Standorten, DHCP-Bereichen und Routen.
+                       AD-Standorten, DHCP-Bereichen und Routen. Netze ohne eigene Netzwerkkarte scannt ein verwalteter Computer aus diesem Netz
+                       (Config Network.SubnetScan, SubnetWorker), sonst dieser Server über den Router.
     .PARAMETER LocalNetworksOnly  Nur die Netze der eigenen Netzwerkkarten scannen.
     .PARAMETER Cached  Nur den gespeicherten Stand lesen.
     .PARAMETER NetworkOnly  Nur Netze, Gateways und Netzwerkscan - ohne Active Directory (Einzelplatz/Arbeitsgruppe).
@@ -565,17 +568,50 @@ function Get-DUDomainDoc {
     }   # Ende AD-Teil (nicht bei -NetworkOnly)
     & $sec 'Netze und Gateways' { $d.Networks = @(Get-DUNetworkList -Sites $d.Sites -Dhcp $d.Dhcp) }
     if (-not $d.Networks) { $d.Networks = @() }
-    $gws = @($d.Networks | ForEach-Object { $_.Gateway -split '\s*,\s*' } | Where-Object { $_ } | Sort-Object -Unique)
+    $fixGw = if ($cfg.Network -and $cfg.Network.SubnetGateway) { $cfg.Network.SubnetGateway } else { @{} }
+    foreach ($nw in @($d.Networks)) { if ($fixGw[$nw.Network]) { $nw.Gateway = [string]$fixGw[$nw.Network] } }
+    $gwList = { @($d.Networks | ForEach-Object { $_.Gateway -split '\s*,\s*' } | Where-Object { $_ } | Sort-Object -Unique) }
+    $gws = & $gwList
     if (-not $NoNetworkScan) {
         & $sec 'Netzwerkscan' {
             $scanNets = if ($Subnet) { @($Subnet) } elseif ($LocalNetworksOnly) { @($d.Networks | Where-Object { $_.Source -like '*Netzwerkkarte*' } | ForEach-Object Network) } else { @($d.Networks | ForEach-Object Network) }
             $script:ddScanNets = @($scanNets)
+            foreach ($s in @($Subnet)) { $c = (ConvertTo-DUNetwork $s).Network; if ($c -and @($d.Networks | ForEach-Object Network) -notcontains $c) { $d.Networks = @($d.Networks) + [pscustomobject]@{ Network = $c; Source = 'angegeben'; Gateway = [string]$fixGw[$c] } } }
             Write-DULog "Netzwerkscan: $(@($scanNets).Count) Netze ($(@($scanNets) -join ', ')), Gateways: $($gws -join ', ')"
-            $d.Network = @(Invoke-DUNetworkScan -Subnet $scanNets -Gateway $gws -Config $cfg -SnmpCommunity $(if ($cfg.Network -and $cfg.Network.SnmpCommunity) { $cfg.Network.SnmpCommunity } else { 'public' }) -NoSnmp:$([bool]($cfg.Network -and $cfg.Network.Snmp -eq $false)))
-            foreach ($nw in @($d.Networks)) { $nw | Add-Member -NotePropertyName Scanned -NotePropertyValue ([bool](@($scanNets | ForEach-Object { (ConvertTo-DUNetwork $_).Network }) -contains $nw.Network)) -Force }
+            # Netze, in denen dieser Server nicht selbst steht: von einem Computer dort scannen lassen (SubnetScan.ps1)
+            $far = @(); $byNet = @{}
+            if (-not $netOnly) {
+                $own = @($d.Networks | Where-Object { $_.Source -like '*Netzwerkkarte*' } | ForEach-Object Network)
+                foreach ($s in $scanNets) { $c = (ConvertTo-DUNetwork $s).Network; if ($c -and $own -notcontains $c -and -not @($own | Where-Object { (Test-DUIpInNetwork (($c -split '/')[0]) $_) -or (Test-DUIpInNetwork (($_ -split '/')[0]) $c) }).Count) { $far += $c } }
+                $far = @($far | Select-Object -Unique)
+            }
+            if ($far -and -not ($cfg.Network -and $cfg.Network.SubnetScan -eq $false)) {
+                $last = @(); if (Test-Path $file) { try { $last = @((Get-Content $file -Raw -Encoding UTF8 | ConvertFrom-Json).Network) } catch { } }
+                try { foreach ($r in @(Invoke-DUSubnetScan -Network $far -Doc $d -Last $last -Config $cfg)) { $byNet[$r.Network] = $r } }
+                catch { $warn.Add("Netzwerkscan aus den Subnetzen: $($_.Exception.Message)"); Write-DULog "Netzwerkscan aus den Subnetzen übersprungen - $($_.Exception.Message)" 'WARN' }
+            }
+            $done = @($byNet.Values | Where-Object ScannedBy); $rest = @($scanNets | Where-Object { @($done | ForEach-Object Network) -notcontains (ConvertTo-DUNetwork $_).Network })
+            foreach ($r in $done) { $nw = @($d.Networks | Where-Object Network -eq $r.Network)[0]; if ($nw -and $r.Gateway) { $nw.Gateway = $r.Gateway } }
+            $gwRest = @($gws | Where-Object { $ip = $_; -not @($done | Where-Object { Test-DUIpInNetwork $ip $_.Network }).Count })
+            $local = @(if ($rest) { Invoke-DUNetworkScan -Subnet $rest -Gateway $gwRest -Config $cfg -SnmpCommunity $(if ($cfg.Network -and $cfg.Network.SnmpCommunity) { $cfg.Network.SnmpCommunity } else { 'public' }) -NoSnmp:$([bool]($cfg.Network -and $cfg.Network.Snmp -eq $false)) })
+            $far1 = @($done | ForEach-Object { $_.Devices }); $farIp = @($far1 | ForEach-Object IP)
+            $d.Network = @(@($local | Where-Object { $_ -and $farIp -notcontains $_.IP }) + $far1)
+            foreach ($h in @(Repair-DUScanDevice -Device $d.Network -Computer $d.Computers)) { $warn.Add($h) }
+            foreach ($nw in @($d.Networks | Where-Object { -not $_.Gateway })) {
+                $g = Find-DUProbableGateway -Device @($d.Network | Where-Object Network -eq $nw.Network) -Known @($d.Networks | ForEach-Object { $_.Gateway -split '\s*,\s*' })
+                if ($g) { $nw.Gateway = [string]$g.IP; $g.IsGateway = $true; $g.Type = 'Gateway/Router (vermutet)' }
+            }
+            if ($far) { $d.Network = @($d.Network) + @($far | ForEach-Object { $n = $_; Get-DUSubnetSilentHost -Doc $d -Network $n -Device @($d.Network | Where-Object Network -eq $n) }) }
+            foreach ($nw in @($d.Networks)) { $nw | Add-Member -NotePropertyName Scanned -NotePropertyValue ([bool](@($scanNets | ForEach-Object { (ConvertTo-DUNetwork $_).Network }) -contains $nw.Network)) -Force
+                $r = $byNet[[string]$nw.Network]
+                $nw | Add-Member -NotePropertyName ScannedBy -NotePropertyValue $(if (-not $nw.Scanned) { '' } elseif ($r -and $r.ScannedBy) { $r.ScannedBy } else { [Environment]::MachineName }) -Force
+                $nw | Add-Member -NotePropertyName ScanNote -NotePropertyValue $(if ($r) { $r.Note } else { '' }) -Force
+            }
         }
     }
     else { $d.Network = @() }
+    if ($null -eq $d.Network) { $d.Network = @() }   # Scan gescheitert: Der Grund steht in den Hinweisen
+    $gws = & $gwList   # der Scan aus den Subnetzen kann weitere Gateways gefunden haben
     # Netze ergänzen: Anzahl Geräte je Typ, Gateway erreichbar
     foreach ($nw in @($d.Networks)) {
         $g = @($d.Network | Where-Object { Test-DUIpInNetwork $_.IP $nw.Network })
@@ -583,6 +619,7 @@ function Get-DUDomainDoc {
         $nw | Add-Member -NotePropertyName GatewayStatus -NotePropertyValue ($gwOk -join ', ') -Force
         $nw | Add-Member -NotePropertyName Devices -NotePropertyValue @($g | Where-Object { $_.Type -notlike '*keine Ping*' }).Count -Force
         if (-not ($nw.PSObject.Properties.Name -contains 'Scanned')) { $nw | Add-Member -NotePropertyName Scanned -NotePropertyValue $false -Force }
+        foreach ($p in 'ScannedBy', 'ScanNote') { if (-not ($nw.PSObject.Properties.Name -contains $p)) { $nw | Add-Member -NotePropertyName $p -NotePropertyValue '' -Force } }
     }
     $d.Gateways = @(foreach ($ip in $gws) {
         $x = @($d.Network | Where-Object IP -eq $ip)[0]
@@ -599,7 +636,7 @@ function Get-DUDomainDoc {
         $short = ($n.Name -split '\.')[0]
         $c = @($d.Computers | Where-Object { $_.Name -eq $short })[0]
         $n | Add-Member -NotePropertyName InAD -NotePropertyValue ([bool]$c) -Force
-        if ($c -and -not $n.IsGateway) { $n | Add-Member -NotePropertyName Role -NotePropertyValue $c.Role -Force; if ($c.Role -eq 'DC') { $n.Type = 'Domänencontroller' } elseif ($c.Role -eq 'Server') { $n.Type = 'Windows-Server' } elseif ($n.Type -like 'Windows*' -or $n.Type -like 'unbekannt*') { $n.Type = 'Windows-Client' } }
+        if ($c -and -not $n.IsGateway) { $n | Add-Member -NotePropertyName Role -NotePropertyValue $c.Role -Force; if ($c.Role -eq 'DC') { $n.Type = 'Domänencontroller' } elseif ($n.Type -like '*keine Ping*' -or ($n.Type -eq 'NAS' -and [string]$c.OS -notlike 'Windows*')) { } elseif ($c.Role -eq 'Server') { $n.Type = 'Windows-Server' } elseif ($n.Type -like 'Windows*' -or $n.Type -like 'unbekannt*' -or [string]$c.OS -like 'Windows*') { $n.Type = 'Windows-Client' } }
         elseif (-not $c) { $n | Add-Member -NotePropertyName Role -NotePropertyValue '' -Force }
     }
     # Änderungserkennung gegenüber dem letzten Scan und den bekannten Geräten
@@ -708,7 +745,7 @@ function Export-DUDomainDoc {
         $files += & $csv @($doc.CertificateAuthorities) '13_Zertifizierungsstellen'
         $files += & $csv @($doc.CertificateTemplates) '14_Zertifikatvorlagen'
         $files += & $csv @($doc.Network | Select-Object Network, IP, Name, Mac, Vendor, Type, Model, Serial, PageCount, Supplies, SnmpLocation, IsGateway, InAD, OpenPorts, Services, @{ n = 'WebUrl'; e = { (Get-DUWebUrl -IP $_.IP -OpenPorts $_.OpenPorts) -join ' ' } }) '15_Netzwerkgeraete'
-        $files += & $csv @($doc.Networks | Select-Object Network, Source, Gateway, GatewayStatus, Scanned, Devices) '16_Netze'
+        $files += & $csv @($doc.Networks | Select-Object Network, Source, Gateway, GatewayStatus, Scanned, ScannedBy, Devices, ScanNote) '16_Netze'
         $files += & $csv @($doc.Gateways | Select-Object IP, Name, Mac, Reachable, Networks, Source, OpenPorts) '17_Gateways'
         $files += & $csv @($doc.Changes | Select-Object Time, Kind, IP, Name, Mac, Vendor, Type, Detail) '18_Aenderungen'
     }
@@ -821,7 +858,7 @@ ul.tree,ul.tree ul{list-style:none;margin:0;padding-left:18px}ul.tree li{positio
             [void]$sb.Append('<div>' + ((@($doc.Gateways) | ForEach-Object { "<div class='gwbox'><b>Gateway $(& $enc $_.IP)</b><br>$(& $enc $(if ($_.Name) { $_.Name } else { '(kein DNS-Name)' }))<br>MAC $(& $enc $_.Mac)<br>Netze: $(& $enc $_.Networks)<br>Quelle: $(& $enc $_.Source)<br>Status: $(if ($_.Reachable -eq $false) { '<span style=''color:#C62828''>keine Ping-Antwort</span>' } elseif ($_.Reachable) { 'erreichbar' } else { 'nicht geprüft' })$(if ($_.OpenPorts) { "<br>offene Ports: $(& $enc $_.OpenPorts)" })$(if (Get-DUWebUrl -IP $_.IP -OpenPorts $_.OpenPorts) { "<br>Weboberfläche: $(& $web $_.IP $_.OpenPorts)" })</div>" }) -join '') + '</div>')
         }
         else { [void]$sb.Append('<p class="m">Kein Gateway ermittelt.</p>') }
-        [void]$sb.Append('<h3>Bekannte Netze (Netzwerkkarten, AD-Standorte, DHCP-Bereiche, Routen)</h3>' + (& $tbl $doc.Networks @('Network', 'Source', 'GatewayStatus', 'Scanned', 'Devices') @('Netz', 'Quelle', 'Gateway', 'gescannt', 'Geräte')))
+        [void]$sb.Append('<h3>Bekannte Netze (Netzwerkkarten, AD-Standorte, DHCP-Bereiche, Routen)</h3>' + (& $tbl $doc.Networks @('Network', 'Source', 'GatewayStatus', 'Scanned', 'ScannedBy', 'Devices', 'ScanNote') @('Netz', 'Quelle', 'Gateway', 'gescannt', 'gescannt von', 'Geräte', 'Hinweis')))
         # Netzwerk-Scan je Netz
         $nt = @($doc.Network | Group-Object Type | Sort-Object Count -Descending | ForEach-Object { [pscustomobject]@{ N = $_.Name; V = $_.Count; C = $(if ($_.Name -like 'Gateway*') { '#C62828' } else { '#B26A00' }) } })
         [void]$sb.Append("<h2 id='net'>Netzwerk-Scan</h2>" + (& $bars $nt))

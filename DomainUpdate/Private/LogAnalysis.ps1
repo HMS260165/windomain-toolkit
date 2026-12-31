@@ -29,7 +29,9 @@ $script:DULogDocs = @{
 }
 
 # Regelkatalog. Q = Abfragen (L = Protokoll, P = Quellen, I = Ereignis-Ids, V = Ebenen 1 Kritisch/2 Fehler/3 Warnung), G = Indizes der Ereignisdaten
-# für die Aufschlüsselung (z. B. Konto, Dienst), Rolle = Alle/Server/DC/Client, Gelb/Rot = ab wie vielen Ereignissen im Zeitraum (0 = nie).
+# für die Aufschlüsselung (z. B. Konto, Dienst), Rolle = Alle/Server/DC/Client, Gelb/Rot = ab wie vielen Ereignissen innerhalb von 7 Tagen (0 = nie).
+# Bei längeren Zeiträumen zählt die schlimmste Woche (Peak), nicht die Summe: Ein Lauf über 31 Tage ist damit nie strenger als vier Wochenläufe,
+# und ein kurzer Angriff irgendwo im Monat bleibt rot. M = Virenfunde nach Bereinigung trennen, A = Zustand des Virenschutzes mitlesen (ab 5.13).
 $script:DULogRules = @(
     @{ Id = 'L01'; Bereich = 'Hardware';   Pruefung = 'Datenträgerfehler (fehlerhafte Blöcke, E/A-Fehler)'; Rolle = 'Alle'; Gelb = 1; Rot = 3
        Q = @(@{ L = 'System'; P = @('disk'); I = @(7, 11, 51, 153) }); G = @(0)
@@ -92,10 +94,10 @@ $script:DULogRules = @(
        Q = @(@{ L = 'Security'; P = @('Microsoft-Windows-Security-Auditing'); I = @(4720) }); G = @(0)
        Empfehlung = 'Zur Information: neu angelegte Konten mit den Aufträgen abgleichen. Lokale Konten auf Arbeitsstationen sind ungewöhnlich.'; Doku = 'Audit:4720' }
     @{ Id = 'L21'; Bereich = 'Virenschutz'; Pruefung = 'Schadsoftware gefunden (Microsoft Defender)'; Rolle = 'Alle'; Gelb = 1; Rot = 1
-       Q = @(@{ L = 'Microsoft-Windows-Windows Defender/Operational'; P = @(); I = @(1006, 1015, 1116, 1117) }); G = @(7)
+       Q = @(@{ L = 'Microsoft-Windows-Windows Defender/Operational'; P = @(); I = @(1006, 1009, 1015, 1116, 1117, 1118, 1119) }); G = @(7); M = $true
        Empfehlung = 'Fund und Aktion im Defender-Verlauf prüfen. Nicht entfernte Funde sofort bereinigen, Herkunft klären (Benutzer, Mail, USB-Stick).'; Doku = 'Defender' }
-    @{ Id = 'L22'; Bereich = 'Virenschutz'; Pruefung = 'Echtzeitschutz oder Defender ausgeschaltet / Fehler'; Rolle = 'Alle'; Gelb = 1; Rot = 3
-       Q = @(@{ L = 'Microsoft-Windows-Windows Defender/Operational'; P = @(); I = @(1118, 1119, 2001, 2003, 2006, 3002, 5001, 5008, 5010, 5012) }); G = @()
+    @{ Id = 'L22'; Bereich = 'Virenschutz'; Pruefung = 'Echtzeitschutz oder Defender ausgeschaltet'; Rolle = 'Alle'; Gelb = 1; Rot = 3
+       Q = @(@{ L = 'Microsoft-Windows-Windows Defender/Operational'; P = @(); I = @(3002, 5001, 5008, 5010, 5012) }); G = @(); A = $true
        Empfehlung = 'Defender-Status prüfen (Get-MpComputerStatus). Abgeschalteter Echtzeitschutz ohne anderen Virenschutz ist kritisch.'; Doku = 'Defender' }
     @{ Id = 'L23'; Bereich = 'Sicherheit'; Pruefung = 'Verdächtige PowerShell-Skripte (automatisch protokolliert)'; Rolle = 'Alle'; Gelb = 1; Rot = 20
        Q = @(@{ L = 'Microsoft-Windows-PowerShell/Operational'; P = @(); I = @(4104); V = @(3) }); G = @(); S = $true
@@ -115,6 +117,9 @@ $script:DULogRules = @(
     @{ Id = 'L28'; Bereich = 'Netzwerk';   Pruefung = 'Zugriffe mit SMB1 (veraltet, unsicher)'; Rolle = 'Server'; Gelb = 1; Rot = 0
        Q = @(@{ L = 'Microsoft-Windows-SMBServer/Audit'; P = @(); I = @(3000) }); G = @(0)
        Empfehlung = 'Gerät mit SMB1 (oft alte Scanner/NAS) aktualisieren oder ersetzen, danach SMB1 abschalten.'; Doku = 'Smb1' }
+    @{ Id = 'L29'; Bereich = 'Virenschutz'; Pruefung = 'Signatur-Update von Defender fehlgeschlagen'; Rolle = 'Alle'; Gelb = 1; Rot = 0
+       Q = @(@{ L = 'Microsoft-Windows-Windows Defender/Operational'; P = @(); I = @(2001, 2003, 2006) }); G = @(); A = $true
+       Empfehlung = 'Kommt einzeln vor, zum Beispiel ohne Internet. Häuft es sich: Updatequelle prüfen. Werden die Signaturen zu alt, meldet das die Sicherheitsampel.'; Doku = 'Defender' }
     @{ Id = 'L30'; Bereich = 'Active Directory'; Pruefung = 'AD-Replikation gestört'; Rolle = 'DC'; Gelb = 1; Rot = 1
        Q = @(@{ L = 'Directory Service'; P = @(); I = @(1311, 1388, 1925, 1988, 2042, 2087, 2088, 2092) }); G = @()
        Empfehlung = 'repadmin /replsummary und dcdiag ausführen. 2042 (Tombstone überschritten) und 1988 (veraltete Objekte) sofort beheben.'; Doku = 'AdRepl' }
@@ -167,8 +172,20 @@ function Resolve-DULogDoc([string]$Key) {
 
 # Läuft auf dem Zielcomputer (lokal oder per WinRM). Liefert je Regel Anzahl, Zeitraum, Aufschlüsselung und ein Beispiel, dazu die häufigsten Fehler.
 $script:DULogBlock = {
-    param([object[]]$Rules, [int]$Days, [int]$Max, [int]$TopN, [string]$PsBlock, [hashtable]$Known, [string]$Origin, [string[]]$Proof)
+    param([object[]]$Rules, [int]$Days, [int]$Max, [int]$TopN, [string]$PsBlock, [hashtable]$Known, [string]$Origin, [string[]]$Proof, [string]$Threat)
     $since = (Get-Date).AddDays(-$Days)
+    # Meiste Ereignisse innerhalb von 7 Tagen (Zeiten aufsteigend). Je Woche werden bis zu $Max Ereignisse gelesen: Ist die Liste voll, liegt deshalb mindestens eine Woche bei $Max.
+    $weeks = [int][math]::Ceiling([math]::Max($Days, 1) / 7); $room = $Max * $weeks
+    $peak = { param([object[]]$Times) $j = 0; $best = 0; for ($i = 0; $i -lt $Times.Count; $i++) { while (($Times[$i] - $Times[$j]).TotalDays -gt 7) { $j++ }; if ($i - $j + 1 -gt $best) { $best = $i - $j + 1 } }; $best }
+    # Virenschutz jetzt: on, off, other (anderes Produkt aktiv) oder leer (nicht ermittelbar)
+    $avNow = {
+        #<AV-ERKENNUNG>#
+        $mp = $null; try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch { }
+        if ($mp -and $mp.RealTimeProtectionEnabled -eq $true) { return 'on' }
+        $f = @(& $avScan $mp | Where-Object { $_ -and $_ -notmatch '\bDefender\b|\(Dienst beendet\)|\(nur Filtertreiber erkannt\)' })
+        if ($f.Count) { return "other:$($f -join ', ')" }
+        if ($mp) { 'off' }
+    }; $av = $null
     $pt = 1; $osName = ''
     try { $os = Get-CimInstance Win32_OperatingSystem -ErrorAction Stop; $pt = [int]$os.ProductType; $osName = [string]$os.Caption } catch { try { $os = Get-WmiObject Win32_OperatingSystem; $pt = [int]$os.ProductType; $osName = [string]$os.Caption } catch { } }
     $logOk = @{}
@@ -189,9 +206,9 @@ $script:DULogBlock = {
             if ($q.V -and @($q.V).Count) { $fh.Level = @($q.V | ForEach-Object { [int]$_ }) }
             try {
                 # Regel L23: ganze Skripte mit Prüfsumme statt einzelner Ereignisse, mehr Ereignisse, damit viele gleiche nichts verdecken
-                if ($r.S -and $PsBlock) { $x = & ([scriptblock]::Create($PsBlock)) $since ([math]::Max($Max, 5000)) '' 400 $Known; $scripts = [string]$x.Json; $total = [int]$x.Total; continue }
-                $e = @(Get-WinEvent -FilterHashtable $fh -MaxEvents $Max -ErrorAction Stop)
-                if ($e.Count -ge $Max) { $capped = $true }
+                if ($r.S -and $PsBlock) { $x = & ([scriptblock]::Create($PsBlock)) $since ([math]::Max($room, 5000)) '' 400 $Known; $scripts = [string]$x.Json; $total = [int]$x.Total; continue }
+                $e = @(Get-WinEvent -FilterHashtable $fh -MaxEvents $room -ErrorAction Stop)
+                if ($e.Count -ge $room) { $capped = $true }
                 foreach ($x in $e) { $ev.Add($x) }
             } catch {
                 $fq = [string]$_.FullyQualifiedErrorId
@@ -209,9 +226,22 @@ $script:DULogBlock = {
             $ev = $rest
             if ($mine.Count) { $t = @($mine | Sort-Object TimeCreated); $own = ConvertTo-Json -Compress -InputObject @{ Count = $mine.Count; First = $t[0].TimeCreated.ToString('o'); Last = $t[-1].TimeCreated.ToString('o'); Names = (@($nm | Select-Object -Unique | Select-Object -First 5) -join ', '); Path = (& $short ([string]$t[-1].Properties[1].Value)); Agent = [int]($nm -like '*(Ninite Agent)').Count; Lines = $lines } }
         }
-        $o = [ordered]@{ Id = $r.Id; Own = $own; State = $state; Count = $ev.Count + $total; Capped = $capped; First = $null; Last = $null; Top = @(); Sample = ''; Error = $err; Scripts = $scripts }
+        # Regel L21: Funde, deren Bereinigung das Protokoll belegt, getrennt zählen (Zeile L86). Ohne Prüfung zählt alles als Fund
+        if ($r.M -and $Threat -and $ev.Count) {
+            try {
+                $c = & ([scriptblock]::Create($Threat)) $ev.ToArray()
+                if ($c.Clean.Count) {
+                    $rest = New-Object System.Collections.Generic.List[object]; foreach ($x in @($c.Bad)) { $rest.Add($x) }
+                    $t = @($c.Clean | Sort-Object TimeCreated); $ev = $rest
+                    $own = ConvertTo-Json -Compress -InputObject @{ Kind = 'clean'; Count = [int]$c.CleanFinds; First = $t[0].TimeCreated.ToString('o'); Last = $t[-1].TimeCreated.ToString('o'); Names = (@($c.Names | Select-Object -First 5) -join ', '); Path = (& $short $c.Path) }
+                }
+            } catch { }
+        }
+        if ($r.A -and $ev.Count -and $null -eq $av) { $av = ''; try { $av = [string](& $avNow) } catch { } }
+        $o = [ordered]@{ Id = $r.Id; Peak = 0; Av = $(if ($r.A) { [string]$av } else { '' }); Own = $own; State = $state; Count = $ev.Count + $total; Capped = $capped; First = $null; Last = $null; Top = @(); Sample = ''; Error = $err; Scripts = $scripts }
         if ($ev.Count) {
             $sorted = @($ev | Sort-Object TimeCreated)
+            $o.Peak = & $peak @($sorted | ForEach-Object { $_.TimeCreated })
             $o.First = $sorted[0].TimeCreated; $o.Last = $sorted[-1].TimeCreated
             $msg = ''; try { $msg = $sorted[-1].Message } catch { }
             if (-not $msg) { $msg = "Ereignis $($sorted[-1].Id) ($($sorted[-1].ProviderName)): " + (@($sorted[-1].Properties | Select-Object -First 6 | ForEach-Object { [string]$_.Value }) -join ' | ') }
@@ -240,7 +270,7 @@ $script:DULogBlock = {
         $top = @($all | Where-Object { -not $covered.ContainsKey("$($_.ProviderName)|$($_.Id)") -and -not $covered.ContainsKey("*$($_.LogName)|$($_.Id)") } | Group-Object ProviderName, Id | Sort-Object Count -Descending | Select-Object -First $TopN | ForEach-Object {
                 $l = @($_.Group | Sort-Object TimeCreated)
                 $m = ''; try { $m = $l[-1].Message } catch { }
-                [pscustomobject]@{ Log = [string]$l[-1].LogName; Provider = [string]$l[-1].ProviderName; EventId = [int]$l[-1].Id; Count = $_.Count; First = $l[0].TimeCreated; Last = $l[-1].TimeCreated; Sample = (& $short $m) }
+                [pscustomobject]@{ Log = [string]$l[-1].LogName; Provider = [string]$l[-1].ProviderName; EventId = [int]$l[-1].Id; Count = $_.Count; Peak = (& $peak @($l | ForEach-Object { $_.TimeCreated })); First = $l[0].TimeCreated; Last = $l[-1].TimeCreated; Sample = (& $short $m) }
             })
     }
     [pscustomobject]@{ Name = $(if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { [Environment]::MachineName }); ProductType = $pt; Os = $osName; Days = $Days; Collected = (Get-Date); Rules = $out.ToArray(); Logs = @($logs); Top = $top }
@@ -265,11 +295,17 @@ function Get-DULogAnalysisFindings {
             if ([string]$x.State -eq 'error') { $errs += "$($x.Id): $($x.Error)" }
             if ($x.PSObject.Properties['Own'] -and [string]$x.Own) {
                 $w = [string]$x.Own | ConvertFrom-Json
+                if ($w.PSObject.Properties['Kind'] -and [string]$w.Kind -eq 'clean') {
+                    # Regel L21: nachweislich bereinigte Funde nur als Hinweis L86
+                    $rows.Add((& $R 'L86' $rule.Bereich 'Schadsoftware gefunden und bereinigt (nicht gewertet)' 'Info' "$([int]$w.Count)" "$(& $fmt $w.First) - $(& $fmt $w.Last)" ([string]$w.Names) ([string]$w.Path) 'Laut Protokoll hat Microsoft Defender jede Fundstelle gesäubert, in Quarantäne verschoben oder entfernt. Herkunft klären (Mail, Download, USB-Stick), vor allem wenn es öfter vorkommt.' (Resolve-DULogDoc $rule.Doku)))
+                } else {
                 # Regel L18: Dienste, deren Datei nachweislich von Ninite stammt, nur als Hinweis L87
                 Add-DUOriginProof $pc @($w.Lines)
                 $rows.Add((& $R 'L87' $rule.Bereich 'Neue Dienste von Ninite (nicht gewertet)' 'Info' "$([int]$w.Count)" "$(& $fmt $w.First) - $(& $fmt $w.Last)" ([string]$w.Names) ([string]$w.Path) "$(if ([int]$w.Agent) { 'Der Ninite Agent erlaubt Fernverwaltung: Er muss zu eurem Ninite-Konto gehören.' } else { 'Nichts zu tun.' }) Erkannt an der gültigen Signatur des Herstellers, nicht am Namen." (Resolve-DULogDoc $rule.Doku)))
+                }
             }
             $n = [int]$x.Count; if ($n -le 0) { continue }
+            $pk = if ($x.PSObject.Properties['Peak'] -and [int]$x.Peak -gt 0) { [int]$x.Peak } else { $n }
             if ($x.PSObject.Properties['Scripts'] -and [string]$x.Scripts) {
                 # Regel L23: eigene Skripte (gleiche Prüfsumme) als Hinweis L89, nur der Rest zählt
                 $sp = Split-DUPsScript ([string]$x.Scripts) $pc; $plus = $(if ($sp.Capped) { '+' })
@@ -278,17 +314,30 @@ function Get-DULogAnalysisFindings {
                 if ($sp.WinCount) { $rows.Add((& $R 'L88' $rule.Bereich 'PowerShell-Skripte von Windows selbst (nicht gewertet)' 'Info' "$($sp.WinCount)$plus" (& $span $sp.Win) "$($sp.Win.Count) verschiedene Skripte, mit den signierten Windows-Modulen verglichen" $sp.Win[0].Sample 'Nichts zu tun. PowerShell erzeugt sie beim Laden von Windows-Modulen, z. B. für Netzwerk, Firewall und Freigaben.' (Resolve-DULogDoc $rule.Doku))) }
                 $n = [int]$sp.OtherCount; if ($n -le 0) { continue }
                 $t = Get-DULogThreshold $rule $Settings; $amp = 'Info'
-                if ($t[1] -gt 0 -and $n -ge $t[1]) { $amp = 'Rot' } elseif ($t[0] -gt 0 -and $n -ge $t[0]) { $amp = 'Gelb' }
+                # schlimmste Woche je Skript, zusammengezählt: eher zu hoch als zu niedrig. Was über die Liste hinausgeht, zählt voll
+                $pk = $n - [int]$sp.OtherPeakLess
+                if ($t[1] -gt 0 -and $pk -ge $t[1]) { $amp = 'Rot' } elseif ($t[0] -gt 0 -and $pk -ge $t[0]) { $amp = 'Gelb' }
                 $det = @($sp.Other | Group-Object { if ([string]$_.Path) { [string]$_.Path } else { 'ohne Datei' } } | ForEach-Object { $c = 0; foreach ($y in $_.Group) { $c += [int]$y.N }; [pscustomobject]@{ T = "$($_.Name) ($c)"; C = $c } } | Sort-Object C -Descending | Select-Object -First 5 | ForEach-Object { $_.T }) -join ', '
                 $rows.Add((& $R $rule.Id $rule.Bereich $rule.Pruefung $amp "$n$plus" $(if ($sp.Other) { & $span $sp.Other } else { '' }) $det $(if ($sp.Other) { [string]$sp.Other[0].Sample } else { '' }) $rule.Empfehlung (Resolve-DULogDoc $rule.Doku)))
                 continue
             }
             $t = Get-DULogThreshold $rule $Settings
             $amp = 'Info'
-            if ($t[1] -gt 0 -and $n -ge $t[1]) { $amp = 'Rot' } elseif ($t[0] -gt 0 -and $n -ge $t[0]) { $amp = 'Gelb' }
+            if ($t[1] -gt 0 -and $pk -ge $t[1]) { $amp = 'Rot' } elseif ($t[0] -gt 0 -and $pk -ge $t[0]) { $amp = 'Gelb' }
+            $det = @($x.Top) -join ', '
+            # Hätte die Summe für eine höhere Stufe gereicht, steht der Grund daneben
+            if ($pk -lt $n -and (($t[1] -gt 0 -and $n -ge $t[1] -and $amp -ne 'Rot') -or ($t[0] -gt 0 -and $n -ge $t[0] -and $amp -eq 'Info'))) { $det = "höchstens $pk in 7 Tagen (rot ab $($t[1]))$(if ($det) { "; $det" })" }
+            if ($x.PSObject.Properties['Av'] -and [string]$x.Av) {
+                $a = [string]$x.Av; $other = $a -like 'other:*'
+                if ($rule.Id -eq 'L22') {
+                    if ($a -eq 'off') { $amp = 'Rot'; $det = 'Echtzeitschutz ist jetzt aus, kein anderer Virenschutz aktiv' }
+                    elseif ($other) { if ($amp -eq 'Rot') { $amp = 'Gelb' }; $det = "anderer Virenschutz aktiv: $($a.Substring(6))" }
+                    elseif ($a -eq 'on') { $det = "Echtzeitschutz ist jetzt an$(if ($det) { "; $det" })" }
+                } elseif ($other) { $amp = 'Info'; $det = "nicht gewertet, anderer Virenschutz aktiv: $($a.Substring(6))" }
+            }
             $cnt = "$n$(if ($x.Capped) { '+' })"
             $range = if ($x.First) { "$(& $fmt $x.First) - $(& $fmt $x.Last)" } else { '' }
-            $rows.Add((& $R $rule.Id $rule.Bereich $rule.Pruefung $amp $cnt $range (@($x.Top) -join ', ') $x.Sample $rule.Empfehlung (Resolve-DULogDoc $rule.Doku)))
+            $rows.Add((& $R $rule.Id $rule.Bereich $rule.Pruefung $amp $cnt $range $det $x.Sample $rule.Empfehlung (Resolve-DULogDoc $rule.Doku)))
         }
         # Reichweite: reicht das Protokoll nicht über den Zeitraum zurück, fehlen Ereignisse
         foreach ($l in @($d.Logs)) {
@@ -301,7 +350,8 @@ function Get-DULogAnalysisFindings {
         }
         foreach ($tp in @($d.Top)) {
             if (-not $tp) { continue }
-            $amp = if ([int]$tp.Count -ge [int]$Settings.TopYellow) { 'Gelb' } else { 'Info' }
+            $pk = if ($tp.PSObject.Properties['Peak'] -and [int]$tp.Peak -gt 0) { [int]$tp.Peak } else { [int]$tp.Count }
+            $amp = if ($pk -ge [int]$Settings.TopYellow) { 'Gelb' } else { 'Info' }
             $rows.Add((& $R 'L99' 'Häufige Fehler' "$($tp.Provider) / Ereignis $($tp.EventId) ($($tp.Log))" $amp "$($tp.Count)" "$(& $fmt $tp.First) - $(& $fmt $tp.Last)" '' $tp.Sample 'Häufig wiederkehrender Fehler ohne eigene Regel: Meldung lesen, Quelle und Ereignis-Id bei Microsoft bzw. dem Hersteller nachschlagen.' ''))
         }
         if ($errs) { $rows.Add((& $R 'L98' 'Protokolle' 'Nicht alle Protokolle lesbar' 'Info' '' '' ($errs -join '; ') '' 'Adminrechte prüfen; einzelne Protokolle können deaktiviert sein.' '')) }
@@ -344,9 +394,9 @@ function Get-DULogAnalysis {
         }
         $rules = @($script:DULogRules | Where-Object { @($set.Disabled) -notcontains $_.Id -and (-not $Rule -or $Rule -contains $_.Id) })
         # nur serialisierbare Werte übergeben (WinRM)
-        $ship = @($rules | ForEach-Object { @{ Id = $_.Id; Rolle = $_.Rolle; G = @($_.G); S = [bool]$_.S; O = [bool]$_.O; Q = @($_.Q | ForEach-Object { @{ L = $_.L; P = @($_.P); I = @($_.I); V = @($_.V | Where-Object { $_ }) } }) } })
+        $ship = @($rules | ForEach-Object { @{ Id = $_.Id; Rolle = $_.Rolle; G = @($_.G); S = [bool]$_.S; O = [bool]$_.O; M = [bool]$_.M; A = [bool]$_.A; Q = @($_.Q | ForEach-Object { @{ L = $_.L; P = @($_.P); I = @($_.I); V = @($_.V | Where-Object { $_ }) } }) } })
         Write-DULog "Loganalyse: $(@($ComputerName).Count) Computer, $($set.Days) Tage, $($ship.Count) Regeln …"
-        $Data = @(foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock $script:DULogBlock -ArgumentList (@(, $ship) + @([int]$set.Days, [int]$set.MaxEvents, [int]$set.TopErrors, $script:DUPsScriptBlock.ToString(), (Get-DUWinScriptKnown $ComputerName), $script:DUOriginBlock, [string[]]@(Get-DUOriginProof))) -Credential $Credential)) {
+        $Data = @(foreach ($r in @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock (Add-DUAvDetection $script:DULogBlock) -ArgumentList (@(, $ship) + @([int]$set.Days, [int]$set.MaxEvents, [int]$set.TopErrors, $script:DUPsScriptBlock.ToString(), (Get-DUWinScriptKnown $ComputerName), $script:DUOriginBlock, [string[]]@(Get-DUOriginProof), $script:DUThreatBlock)) -Credential $Credential)) {
                 if ($r.Ok -and $r.Data) { $r.Data } else { [pscustomobject]@{ Name = ($r.ComputerName -split '\.')[0]; Error = $(if ($r.Error) { [string]$r.Error } else { 'keine Daten' }) } } })
         # Angriffe von außen und DHCP-Server, nur auf erreichbaren Computern und nicht bei der Suche nach einzelnen Regeln
         $dead = @($Data | Where-Object { $_.Error } | ForEach-Object { ([string]$_.Name -split '\.')[0] })

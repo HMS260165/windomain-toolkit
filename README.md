@@ -454,6 +454,7 @@ Erfasst werden:
 - **Zertifikate:** Zertifizierungsstellen (Gültigkeit, Schlüssel, Signatur), Vorlagen (veröffentlicht ja/nein), Stammzertifizierungsstellen im AD
 - **Netze und Gateways:** alle bekannten Netze aus Netzwerkkarten, **AD-Standorten/Subnetzen**, **DHCP-Bereichen** und **Routen**, je Netz das **Gateway** (Standardgateway der Netzwerkkarte, DHCP-Option 3 „Router“, Next-Hop der Route). Gateways werden im Bericht eigens hervorgehoben (Kästen, rote Markierung in Grafik und Tabellen) und immer geprüft, auch ohne Ping-Antwort
 - **Netzwerkscan** (optional): standardmäßig **alle bekannten Netze** (max. /24 je Netz, größere Netze nur das erste /24 – dann mit `-Subnet` gezielt angeben); nur eigene Netze mit `-LocalNetworksOnly`, Ping, DNS-Name, MAC (ARP), offene Ports (22, 53, 80, 135, 443, 445, 3389, 5985, 9100 …) → Gerätetyp (DC, Server, Client, Drucker, Netzwerkgerät …) und Abgleich „im AD ja/nein“
+- **Scan aus dem jeweiligen Netz (ab v5.13):** Netze, in denen dieser Server keine eigene Netzwerkkarte hat, scannt ein verwalteter Windows-Computer, der dort steht (gefunden über DNS, DHCP-Leases und den letzten Scan, Server vor Arbeitsplätzen, bis zu drei Versuche). Nur so sind dort **MAC-Adressen, Hersteller und das Standardgateway** sichtbar. Der Scan läuft einmalig über WinRM, auf dem Computer wird nichts installiert. Ohne passenden Computer scannt der Server wie bisher über den Router, und beim Netz steht der Grund. Einstellungen in der Config unter `Network`: `SubnetScan`, `SubnetWorker` (Computer fest vorgeben), `SubnetGateway` (Gateway fest vorgeben).
 
 Ausgabe: HTML-Bericht mit **Topologie-Grafik** (Domäne → DCs mit FSMO → Server/CA/DHCP → Netze), Kennzahlen-Kacheln, OU-Baum und Balkendiagrammen, dazu PDF (Querformat), CSV-Paket mit 18 Tabellen (u. a. 15_Netzwerkgeraete mit Hersteller/Modell/Toner, 16_Netze, 17_Gateways, 18_Aenderungen) und JSON. Im Reiter: Kacheln, Ansicht je Tabelle mit Filter. **Weboberflächen** (Ports 80, 443, 8080, 8443, 8000, 4443, 10443) von Geräten und Gateways öffnen sich per Doppelklick oder Rechtsklick (*Weboberfläche öffnen*, *Alle Weboberflächen*, *IP kopieren*, *Als Computer übernehmen*); im HTML-Bericht stehen sie als Links in der Spalte „Weboberfläche“. Beim Export der Systemdetails kann die Domänen-Dokumentation mit einbezogen werden (Häkchen *Netzwerk & Domäne einbeziehen*, Unterordner `Netzwerk_Domaene`).
 
@@ -482,7 +483,7 @@ In der Computerliste (Rechtsklick → *Fernzugriff (markierte Zeile)*), im Reite
 
 Wird zusammen mit den Systemdetails erfasst (*Systemdetails + Inventar erfassen*, Detailfenster *Aktualisieren* oder Menü *Prüfen und Überwachen → Sicherheitsampel der Angehakten neu erfassen*). Ältere gespeicherte Systemdetails haben diese Daten noch nicht – einmal neu erfassen.
 
-- **Rot**: BitLocker aus, Echtzeitschutz aus, Virensignaturen älter als 7 Tage, Firewall aus, Gastkonto aktiv, SMBv1 aktiv, UAC aus, offene P1-Updates (KEV), letztes Windows-Update älter als 60 Tage
+- **Rot**: BitLocker aus, Echtzeitschutz aus, Virensignaturen älter als 7 Tage, Firewall aus, Gastkonto aktiv, SMBv1 aktiv, UAC aus, kritische Updates (P1, KEV) seit mehr als 3 Tagen offen, letztes Windows-Update älter als 60 Tage
 - **Gelb**: Secure Boot aus, kein TPM, Signaturen älter als 2 Tage, mehr als 3 lokale Administratoren, lokale Konten mit „Kennwort läuft nie ab“, Windows nicht aktiviert, Bluescreens, viele Fehlanmeldungen, offene Updates, letztes Update älter als 35 Tage
 - **Lizenzen**: Windows-Aktivierung, OEM-Key im BIOS, Office (auch Microsoft 365 Click-to-Run), Lizenzkanal; **Garantie**: Link zur Garantieabfrage des Herstellers mit Seriennummer (Dell, Lenovo direkt; HP, Fujitsu, Microsoft, Acer, Asus, Terra Startseite der Abfrage – eine automatische Abfrage gibt es nur mit Hersteller-API-Schlüssel)
 - **Ereignisse** (Standard 7 Tage, `Documentation.EventDays`): Systemfehler, Anwendungsfehler, Bluescreens, unerwartete Abschaltungen, Stromausfälle (Kernel-Power 41), fehlgeschlagene Anmeldungen (4625) mit den häufigsten Konten, häufigste Fehler mit Meldung
@@ -595,6 +596,16 @@ Menü **Prüfen und Überwachen → Arbeitsstationen und Server** (angehakte Ger
 **Lokales Admin-Konto WS_Admin**: Empfohlen ist **Windows LAPS** (Menü *Sicherheit → WS_Admin per Windows LAPS einrichten* bzw. `LAPS-Einrichten.cmd`). Das Tool erweitert auf Wunsch einmalig das AD-Schema (nicht rückgängig zu machen, Schema-Admins), gibt den Computern der gewählten OUs das Recht, ihr Kennwort ins AD zu schreiben, und legt die GPO *DomainUpdate - LAPS* an (Sicherung im AD verschlüsselt, Wechsel alle 30 Tage, 16 Zeichen, nach Benutzung neu setzen und abmelden). Auf Windows 11 24H2 und Server 2025 legt Windows das Konto **WS_Admin selbst an** und verwaltet es (automatische Kontoverwaltung). Kennwort anzeigen bzw. sofort neu setzen: *LAPS: Stand / Kennwort anzeigen* – Kennwörter werden nie protokolliert. Ohne LAPS gibt es als Notlösung *lokales Konto WS_Admin anlegen* (eigenes Zufallskennwort je Gerät, nur einmal angezeigt, nicht gespeichert).
 
 Einstellungen im Abschnitt `DeviceHealth` der Konfiguration (optional; ohne Abschnitt gelten die Standardwerte): Zeitraum, Temp-Alter, Schwellwerte, Kontoname, erlaubte zusätzliche Admins, Ausnahmen.
+
+## Neu in v5.13.0: weniger Fehlalarme bei Rot, Netzwerkscan aus jedem Subnetz
+
+- **Loganalyse:** Die Grenzwerte gelten jetzt immer je 7 Tage. Bei längeren Zeiträumen zählt die schlimmste Woche, nicht die Summe. Ein Lauf über 31 Tage ist damit nicht mehr strenger als einer über 7 Tage. Ein kurzer Angriff irgendwo im Monat bleibt rot. Eigene Schwellen (`Thresholds`) gelten ebenso je 7 Tage.
+- **Kritische Updates (P1):** gelb mit Datum („wird rot am …“), nach 3 Tagen rot. Ist der Computer aus dem Internet erreichbar, sind sie in der Sicherheitsampel sofort rot. Die Frist zählt ab dem ersten Lauf, der das Update gemeldet hat.
+- **Virenschutz ausgeschaltet (L22):** Fehler beim Signatur-Update zählen nicht mehr mit, sie stehen gelb in der eigenen Zeile L29. Ist der Echtzeitschutz bei der Prüfung aus und kein anderer Virenschutz aktiv, ist L22 sofort rot.
+- **Virensignaturen veraltet:** Ist ein anderer Virenschutz statt Defender aktiv, wird das Alter der Defender-Signaturen nicht mehr gewertet.
+- **Schadsoftware gefunden (L21, E07, E39):** Belegt das Defender-Protokoll, dass jede Fundstelle gesäubert, in Quarantäne verschoben oder entfernt wurde, ist es nur noch ein Hinweis. Zugelassene, gescheiterte, zurückgeholte und erneut gefundene Funde bleiben rot, ebenso Funde nach einer Anmeldung aus dem Internet (E39).
+- **Netzwerkscan aus dem jeweiligen Netz:** Netze, in denen der Server nicht selbst steht, scannt ein verwalteter Windows-Computer von dort. Damit sind MAC-Adressen, Hersteller und Gateway sichtbar. Ohne passenden Computer läuft der Scan wie bisher, und beim Netz steht der Grund. Abschalten: `SubnetScan = $false` in der Config unter `Network`.
+- **Netzwerkplan:** NAS-Geräte, Virtualisierungshosts und FRITZ!Repeater werden richtig eingeordnet, unlesbare Gerätenamen und falsche DNS-Rückwärtseinträge stehen als Hinweis in der Dokumentation. NAS galten bisher oft als Windows und fehlten in der Prüfung der Netzwerkgeräte. Dort können deshalb neue gelbe oder rote Punkte erscheinen.
 
 ## Neu in v5.12.4: Loganalyse zählt fehlerfreie Laufwerke nicht mehr als Fehler
 
@@ -1185,7 +1196,7 @@ Nach jedem Lauf (und beim Import von Freigabe-Ergebnissen) schreibt das Tool je 
 
 - **Grün:** in den letzten `GreenDays` (14) Tagen vollständig aktuell
 - **Gelb:** bis `YellowDays` (30) Tage oder ein offenes P1-Update
-- **Rot:** länger, nie aktuell gewesen oder P1 seit mehr als 7 Tagen offen
+- **Rot:** länger, nie aktuell gewesen oder seit mehr als 3 Tagen ohne Unterbrechung P1-Updates offen
 
 **Dashboard öffnen** bzw. `Dokumentation\Compliance-Dashboard.cmd` erzeugt `Compliance.html` mit Ampel je Computer und dem Anteil aktueller Computer je Kalenderwoche. Einstellungen: Bereich `Compliance`.
 

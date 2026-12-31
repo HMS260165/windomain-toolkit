@@ -21,14 +21,18 @@ function Get-DUNetworkCategory($Device) {
     $ports = @(([string]$Device.OpenPorts) -split '\s*,\s*' | Where-Object { $_ })
     if ($Device.Role -in 'DC', 'Server' -or $t -match 'Domänencontroller|Windows-Server') { return 'Server' }
     if ($x -match '(?i)\b(iDRAC|iLO|XClarity|IPMI|BMC)\b') { return 'Server' }
+    if ($Device.Role -ne 'Client' -and $t -notmatch '^Windows-Client|dieser Computer' -and "$($Device.Vendor) $($Device.Model)" -match $script:DUNasRx) { return 'NAS' }   # NAS geben sich mit Dateifreigabe als Windows aus
     if ($Device.Role -eq 'Client' -or $t -match '^Windows') { if ($t -match 'Server') { return 'Server' }; return 'Clients' }
     if ($t -match 'Drucker' -or $ports -contains '9100' -or $ports -contains '631' -or $ports -contains '515' -or
         $x -match '(?i)printing|printer|drucker|kyocera|ecosys|taskalfa|brother|^BRN[0-9A-F]{6}|\bBRN|laserjet|officejet|deskjet|pagewide|lexmark|ricoh|aficio|canon|imagerunner|i-sensys|epson|workforce|xerox|versalink|konica|bizhub|oki(data)?\b|sharp mx|^KM[0-9A-F]{6}\b|^NPI[0-9A-F]{6}|^HP[0-9A-F]{6}\b') { return 'Drucker' }
     if ($t -eq 'NAS' -or $x -match '(?i)\bNAS\d*\b|^NAS|synology|diskstation|rackstation|qnap|readynas|truenas|freenas|my ?cloud|terramaster|linkstation|terastation|asustor') { return 'NAS' }
-    if ($x -match '(?i)\bEAP\d|^EAP|\bUAP\b|^U6-|^U7-|access ?point|\bWAP\d|\bWAX\d|aruba instant|\bIAP-|airos|unifi ap|^AP[-_ ]|omada.*eap|lancom l-\d|fritz!?repeater|\bMR\d{2}\b') { return 'WLAN' }
+    if ($x -match '(?i)\bEAP\d|^EAP|\bUAP\b|^U6-|^U7-|access ?point|\bWAP\d|\bWAX\d|aruba instant|\bIAP-|airos|unifi ap|^AP[-_ ]|omada.*eap|lancom l-\d|fritz[!. ]?repeater|\bMR\d{2}\b') { return 'WLAN' }
     if ($t -match 'Netzwerkgerät \(Switch|Gateway|Router|Firewall' -or
         $x -match '(?i)switch|\bT?L?-?SG\d|jetstream|\bGS\d{3}|\bXS\d{3}|\bUSW\b|^USW|edgeswitch|procurve|aruba|catalyst|cisco|meraki|mikrotik|routeros|fortigate|fortinet|sophos|pfsense|opnsense|lancom|draytek|vigor|fritz|zyxel|ubiquiti|unifi|edgerouter|netgear|juniper|hpe? officeconnect|dlink|d-link') { return 'Netzwerk' }
-    if ($t -match 'Netzwerkgerät') { return 'Netzwerk' }
+    # SSH mit Weboberfläche haben auch Linux-Server und Virtualisierungshosts: ohne Hinweis auf ein Netzwerkgerät nicht als Switch führen
+    if (([string]$Device.Name -split '\.')[0] -match '(?i)(host|srv|server|esxi?|pve|proxmox)[-_]?\d*$') { return 'Server' }
+    if ($t -match 'Netzwerkgerät' -and $t -notmatch 'Linux') { return 'Netzwerk' }
+    if ($t -match 'NAS/Linux') { return 'NAS' }
     'Sonstige'
 }
 
@@ -46,9 +50,9 @@ function Get-DUNetworkTopology {
     foreach ($n in @($Doc.Network | Where-Object { $_ -and -not $_.IsGateway })) {
         $k = & $key $n; $e = $kn[$k]; $ck = $chg[[string]$n.IP]; $mine = [bool]$n.InAD -or [bool]$n.Self
         # freigegeben (bekannt) hat Vorrang vor "neu seit dem letzten Scan"
-        $status = if ($e -and $e.Approved) { 'Online' } elseif ($ck -like 'NEU*' -or $ck -like 'Neu*') { 'Neu' } elseif ($n.Self) { 'Online' } elseif (-not $mine -and $e -and -not $e.Approved) { 'Unbekannt' } elseif (-not $mine -and -not $e -and @($Known).Count) { 'Unbekannt' } else { 'Online' }
+        $status = if ([string]$n.Type -like '*keine Ping*') { 'Offline' } elseif ($e -and $e.Approved) { 'Online' } elseif ($ck -like 'NEU*' -or $ck -like 'Neu*') { 'Neu' } elseif ($n.Self) { 'Online' } elseif (-not $mine -and $e -and -not $e.Approved) { 'Unbekannt' } elseif (-not $mine -and -not $e -and @($Known).Count) { 'Unbekannt' } else { 'Online' }
         $cat = Get-DUNetworkCategory $n
-        $devs.Add([pscustomobject]@{ Name = $(if ($n.Name) { ([string]$n.Name -split '\.')[0] } else { '' }); Fqdn = [string]$n.Name; IP = [string]$n.IP; Mac = [string]$n.Mac; Vendor = [string]$n.Vendor; Type = [string]$n.Type
+        $devs.Add([pscustomobject]@{ Name = $(if ($n.Name -like '*.repeater') { [string]$n.Name } elseif ($n.Name) { ([string]$n.Name -split '\.')[0] } else { '' }); Fqdn = [string]$n.Name; IP = [string]$n.IP; Mac = [string]$n.Mac; Vendor = [string]$n.Vendor; Type = [string]$n.Type
             Model = [string]$n.Model; Category = $cat; RealCategory = (Get-DUNetworkCategory $n); Status = $status; InAD = [bool]$n.InAD; Self = [bool]$n.Self; WebUrl = [string]$n.WebUrl; Network = [string]$n.Network; Supplies = [string]$n.Supplies; Note = $(if ($e) { [string]$e.Note } else { '' }); Change = [string]$ck })
     }
     # Geräte, die beim letzten Scan noch da waren, jetzt aber nicht
@@ -64,11 +68,11 @@ function Get-DUNetworkTopology {
     $subs = foreach ($nw in $names) {
         $info = @($nets | Where-Object Network -eq $nw)[0]
         $g = [ordered]@{}; foreach ($cat in $script:DUNetCats.Keys) { $g[$cat] = @($devs | Where-Object { $_.Network -eq $nw -and $_.Category -eq $cat } | Sort-Object { & $ipNum $_.IP }) }
-        [pscustomobject]@{ Network = $nw; Gateway = [string]$info.Gateway; Source = [string]$info.Source; Scanned = $(if ($info -and $null -ne $info.Scanned) { [bool]$info.Scanned } else { $true }); Count = @($devs | Where-Object Network -eq $nw).Count; Groups = $g }
+        [pscustomobject]@{ Network = $nw; Gateway = [string]$info.Gateway; Source = [string]$info.Source; ScannedBy = [string]$info.ScannedBy; Note = [string]$info.ScanNote; Scanned = $(if ($info -and $null -ne $info.Scanned) { [bool]$info.Scanned } else { $true }); Count = @($devs | Where-Object Network -eq $nw).Count; Groups = $g }
     }
     $rest = @($devs | Where-Object { -not $_.Network })
     if ($rest) { $g = [ordered]@{}; foreach ($cat in $script:DUNetCats.Keys) { $g[$cat] = @($rest | Where-Object Category -eq $cat) }
-        $subs = @($subs) + [pscustomobject]@{ Network = 'ohne Netzzuordnung'; Gateway = ''; Source = ''; Scanned = $true; Count = $rest.Count; Groups = $g } }
+        $subs = @($subs) + [pscustomobject]@{ Network = 'ohne Netzzuordnung'; Gateway = ''; Source = ''; ScannedBy = ''; Note = ''; Scanned = $true; Count = $rest.Count; Groups = $g } }
     $gws = @(foreach ($g in @($Doc.Gateways)) { $x = @($Doc.Network | Where-Object IP -eq $g.IP)[0]
         [pscustomobject]@{ IP = [string]$g.IP; Name = [string]$g.Name; Status = $(if ($g.Reachable -eq $false) { 'Offline' } elseif ($g.Reachable) { 'Online' } else { 'Unbekannt' }); Networks = [string]$g.Networks; Vendor = $(if ($x) { [string]$x.Vendor } else { '' }); WebUrl = $(if ($x) { [string]$x.WebUrl } else { '' }); Model = $(if ($x) { [string]$x.Model } else { '' }) } })
     [pscustomobject]@{ Created = $Doc.Collected; Domain = [string]$Doc.Domain.Name; NetworkOnly = [bool]$Doc.NetworkOnly; Gateways = $gws; Subnets = @($subs | Where-Object { $_.Count -or $_.Gateway }); Devices = $devs.ToArray() }
@@ -104,7 +108,7 @@ function ConvertTo-DUNetworkMapSvg {
         [void]$sb.Append("<line x1='$cx' y1='$y' x2='$cx' y2='$($y + 20)' stroke='#8899AA' stroke-width='2'/>")
         $y += 20
         [void]$sb.Append("<rect x='$pad' y='$y' width='$($W - 2 * $pad)' height='$bh' rx='8' fill='#FAFBFD' stroke='#B26A00' stroke-width='2'/>")
-        [void]$sb.Append("<text x='$($pad + 12)' y='$($y + 24)' font-size='15' font-weight='600' fill='#B26A00'>Netz $(& $enc $s.Network)</text><text x='$($pad + 12)' y='$($y + 40)' font-size='11' fill='#666'>Gateway $(if ($s.Gateway) { & $enc $s.Gateway } else { '-' }) · $($s.Count) Geräte$(if (-not $s.Scanned) { ' · nicht gescannt' })</text>")
+        [void]$sb.Append("<text x='$($pad + 12)' y='$($y + 24)' font-size='15' font-weight='600' fill='#B26A00'>Netz $(& $enc $s.Network)</text><text x='$($pad + 12)' y='$($y + 40)' font-size='11' fill='#666'>Gateway $(if ($s.Gateway) { & $enc $s.Gateway } else { '-' }) · $($s.Count) Geräte$(if (-not $s.Scanned) { ' · nicht gescannt' } elseif ($s.ScannedBy) { " · gescannt von $(& $enc $s.ScannedBy)" })$(if ($s.Note) { " · $(& $enc (& $cut $s.Note 190))" })</text>")
         for ($ci = 0; $ci -lt $cats.Count; $ci++) {
             $c = $cats[$ci]; $meta = $script:DUNetCats[$c]; $list = @($s.Groups[$c]); $x = $pad + 10 + $ci * ($cw + $gap); $yy = $y + 50
             [void]$sb.Append("<text x='$x' y='$($yy + 12)' font-size='12' font-weight='600' fill='$($meta.Color)'>$($meta.Emoji) $(& $enc $meta.Label) ($($list.Count))</text>")
