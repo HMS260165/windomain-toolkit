@@ -55,9 +55,17 @@ function Get-DUWarrantyUrl {
 }
 
 # ---------------------------- Sicherheitsampel ------------------------------
+$script:DUP1Days = 3   # so lange bleiben kritische Updates (P1) gelb. Dieselbe Frist steht im Portal von Toolkit Plus (P1_DAYS)
+function Get-DUP1RedDate($Since, [datetime]$Now = (Get-Date)) {
+    # Zeitpunkt, ab dem offene P1-Updates rot sind, solange er in der Zukunft liegt. Nichts = schon rot, auch wenn der Beginn unbekannt ist
+    if (-not $Since) { return }
+    try { $t = [datetime]$Since } catch { return }
+    if ($t -gt $Now.AddDays(1)) { return }
+    $due = $t.AddDays($script:DUP1Days); if ($due -gt $Now) { $due }
+}
 function Get-DUSecurityRating {
     # Ampel aus einem Systemdetail-Objekt (+ optional Compliance-Zeile mit offenen Updates)
-    param($o, $Comp)
+    param($o, $Comp, [switch]$Exposed)   # Exposed: aus dem Internet erreichbar, dann gibt es für kritische Updates keine Frist
     $red = @(); $yellow = @()
     $s = $o.Security; $e = $o.Events
     if ($s) {
@@ -65,7 +73,9 @@ function Get-DUSecurityRating {
         $fremdAv = @(Get-DUForeignAv $s.AvProducts)   # Defender selbst steht auf Clients immer in der Liste und zählt hier nicht
         if ($s.DefenderRealtime -eq $false -and -not $fremdAv) { $red += 'Echtzeitschutz aus' }
         elseif ($null -eq $s.DefenderRealtime -and -not $fremdAv) { $yellow += 'Virenschutz nicht ermittelbar' }
-        if ($null -ne $s.SignatureAgeDays -and [int]$s.SignatureAgeDays -gt 7) { $red += "Virensignaturen $($s.SignatureAgeDays) Tage alt" } elseif ($null -ne $s.SignatureAgeDays -and [int]$s.SignatureAgeDays -gt 2) { $yellow += "Virensignaturen $($s.SignatureAgeDays) Tage alt" }
+        # Läuft ein anderer Virenschutz statt Defender, altern dessen Signaturen ohne Folgen
+        if ($fremdAv -and $s.DefenderRealtime -ne $true) { }
+        elseif ($null -ne $s.SignatureAgeDays -and [int]$s.SignatureAgeDays -gt 7) { $red += "Virensignaturen $($s.SignatureAgeDays) Tage alt" } elseif ($null -ne $s.SignatureAgeDays -and [int]$s.SignatureAgeDays -gt 2) { $yellow += "Virensignaturen $($s.SignatureAgeDays) Tage alt" }
         if ($s.FirewallOff -eq $true) { $red += "Firewall aus ($($s.Firewall))" }
         if ($s.SecureBoot -in 'False', $false) { $yellow += 'Secure Boot aus' }
         if ([string]$s.Tpm -like 'nicht*') { $yellow += 'kein TPM' }
@@ -82,7 +92,10 @@ function Get-DUSecurityRating {
         if ([int]$e.FailedLogons -gt 50) { $yellow += "$($e.FailedLogons) fehlgeschlagene Anmeldungen" }
     }
     if ($Comp) {
-        if ([int]$Comp.PendingP1 -gt 0) { $red += "$($Comp.PendingP1) offene P1-Updates" }
+        if ([int]$Comp.PendingP1 -gt 0) {
+            $due = if ($Exposed) { $null } else { Get-DUP1RedDate $Comp.P1Since }
+            if ($due) { $yellow += "$($Comp.PendingP1) offene P1-Updates, wird rot am $($due.ToString('dd.MM.yyyy HH:mm'))" } else { $red += "$($Comp.PendingP1) offene P1-Updates" }
+        }
         elseif ([int]("0$($Comp.Pending)") -gt 0) { $yellow += "$($Comp.Pending) offene Updates/Pakete" }
     }
     if ($o.LastHotfix -match '(\d{4}-\d{2}-\d{2})') { $age = ((Get-Date) - [datetime]$Matches[1]).Days; if ($age -gt 60) { $red += "letztes Windows-Update vor $age Tagen" } elseif ($age -gt 35) { $yellow += "letztes Windows-Update vor $age Tagen" } }
@@ -112,6 +125,7 @@ function Get-DUSecurityStatus {
         if (-not $o -or -not $o.ComputerName) { continue }
         $c = $comp[([string]$o.ComputerName).ToUpper()]
         $r = Join-DUExposureLight $o.ComputerName (Get-DUSecurityRating $o $c) $exp
+        if ($r.Reasons -like '*aus dem Internet erreichbar*') { $r = Join-DUExposureLight $o.ComputerName (Get-DUSecurityRating $o $c -Exposed) $exp }
         $s = $o.Security; $e = $o.Events; $tx = Get-DUSecurityText $o
         [pscustomobject]@{
             Computer = $o.ComputerName; Ampel = $r.Light; Gruende = $r.Reasons

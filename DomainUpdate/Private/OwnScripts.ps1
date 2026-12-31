@@ -80,8 +80,8 @@ $script:DUPsScriptBlock = {
         $h = ''; if ($whole) { $h = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($body.Replace("`r`n", "`n").Trim($edge))), 0, 16).Replace('-', '') }
         $k = if ($whole) { $h } else { "?$id" }
         if ($whole -and -not $file -and $body -match $gen) { $cls[$h] = $Matches[1].Replace("''", "'") }
-        if (-not $found.ContainsKey($k)) { $b = ($body.Substring(0, [math]::Min($body.Length, 4000)) -replace '\s+', ' ').Trim(); if ($b.Length -gt $Len) { $b = $b.Substring(0, $Len) + ' …' }; $found[$k] = @{ H = $h; N = 0; First = $at; Last = $at; Path = $file; Sample = $b } }
-        $o = $found[$k]; $o.N++; if ($at -lt $o.First) { $o.First = $at }; if ($at -gt $o.Last) { $o.Last = $at; $o.Path = $file }
+        if (-not $found.ContainsKey($k)) { $b = ($body.Substring(0, [math]::Min($body.Length, 4000)) -replace '\s+', ' ').Trim(); if ($b.Length -gt $Len) { $b = $b.Substring(0, $Len) + ' …' }; $found[$k] = @{ H = $h; N = 0; First = $at; Last = $at; Path = $file; Sample = $b; T = (New-Object Collections.Generic.List[datetime]) } }
+        $o = $found[$k]; $o.N++; $o.T.Add($at); if ($at -lt $o.First) { $o.First = $at }; if ($at -gt $o.Last) { $o.Last = $at; $o.Path = $file }
     }
     Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-PowerShell/Operational'; Id = 4104; Level = 3; StartTime = $Since } -MaxEvents $Max -ErrorAction Stop | ForEach-Object {
         $p = $_.Properties; $no = [int]$p[0].Value; $of = [int]$p[1].Value; $id = [string]$p[3].Value; $file = if ($p.Count -gt 4) { [string]$p[4].Value } else { '' }
@@ -124,7 +124,9 @@ $script:DUPsScriptBlock = {
     }
     $all = @($found.Values | Sort-Object { $_.Last } -Descending)
     $rest = 0; foreach ($x in @($all | Select-Object -Skip 400)) { $rest += $x.N }
-    $list = @(foreach ($x in @($all | Select-Object -First 400)) { [pscustomobject]@{ H = $x.H; N = $x.N; First = $x.First.ToString('o'); Last = $x.Last.ToString('o'); Path = $x.Path; Sample = $x.Sample; W = [int]($x.H -and $win.ContainsKey($x.H)) } })
+    # P = meiste Ereignisse innerhalb von 7 Tagen, danach richtet sich die Bewertung bei längeren Zeiträumen
+    $peak = { param($l) $a = @($l | Sort-Object); $j = 0; $best = 0; for ($i = 0; $i -lt $a.Count; $i++) { while (($a[$i] - $a[$j]).TotalDays -gt 7) { $j++ }; if ($i - $j + 1 -gt $best) { $best = $i - $j + 1 } }; $best }
+    $list = @(foreach ($x in @($all | Select-Object -First 400)) { [pscustomobject]@{ H = $x.H; N = $x.N; P = (& $peak $x.T); First = $x.First.ToString('o'); Last = $x.Last.ToString('o'); Path = $x.Path; Sample = $x.Sample; W = [int]($x.H -and $win.ContainsKey($x.H)) } })
     [pscustomobject]@{ Total = $s.n; Json = (ConvertTo-Json -Compress -Depth 3 -InputObject @{ Total = $s.n; Capped = ($s.events -ge $Max); Rest = $rest; Scripts = $list }) }
 }
 
@@ -159,7 +161,8 @@ function Split-DUPsScript([string]$Json, [string]$Computer) {
         try { [IO.File]::WriteAllText((Get-DUWinScriptPath), (ConvertTo-Json -Compress -InputObject $st)) } catch { }
     }
     $sum = { param($l) $n = 0; foreach ($x in $l) { $n += [int]$x.N }; $n }
-    [pscustomobject]@{ Own = $own; Win = $win; Other = $other; OwnCount = (& $sum $own); WinCount = (& $sum $win); OtherCount = (& $sum $other) + [int]$o.Rest; Capped = [bool]$o.Capped }
+    $less = 0; foreach ($x in $other) { if ($x.PSObject.Properties['P'] -and [int]$x.P -gt 0) { $less += [int]$x.N - [int]$x.P } }
+    [pscustomobject]@{ OtherPeakLess = $less; Own = $own; Win = $win; Other = $other; OwnCount = (& $sum $own); WinCount = (& $sum $win); OtherCount = (& $sum $other) + [int]$o.Rest; Capped = [bool]$o.Capped }
 }
 
 # Herkunft neuer Dienste und Aufgaben (ab 5.12): Der Prüfblock ($script:DUOriginBlock, ExposureBlocks.ps1) prüft auf dem Zielcomputer die Signatur des Herstellers.

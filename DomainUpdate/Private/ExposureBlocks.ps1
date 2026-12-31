@@ -39,8 +39,51 @@ $script:DUOriginBlock = @'
 }
 '@
 
+$script:DUThreatBlock = @'
+param([object[]]$Events)
+$map = @{ det = 'Detection ID', 2; name = 'Threat Name', 7; path = 'Path', 21; aid = 'Action ID', 29; ec = 'Error Code', 32; add = 'Additional Actions ID', 36 }
+$zero = '^(0x)?0+$'; $groups = [ordered]@{}
+foreach ($e in @($Events | Sort-Object TimeCreated, RecordId)) {
+    # Datenfelder nach Namen; die Stelle gilt nur, wenn das Ereignis keine Namen liefert
+    $x = $null; try { $x = [xml]$e.ToXml() } catch { }
+    $d = @{}; if ($x) { foreach ($n in @($x.GetElementsByTagName('Data'))) { $d[$n.GetAttribute('Name')] = [string]$n.InnerText } }
+    $f = @{ e = $e; id = [int]$e.Id; t = $e.TimeCreated }
+    foreach ($k in $map.Keys) { $v = if ($x) { [string]$d[$map[$k][0]] } elseif ($e.Properties.Count -gt $map[$k][1]) { [string]$e.Properties[$map[$k][1]].Value } else { '' }; $f[$k] = $(if ($v.Trim() -eq '-') { '' } else { $v.Trim() }) }
+    if (-not $groups.Contains($f.name)) { $groups[$f.name] = New-Object System.Collections.Generic.List[object] }
+    $groups[$f.name].Add($f)
+}
+$items = @(foreach ($g in $groups.Keys) {
+    $det = @{}; $fixed = @{}; $back = $false; $i = 0; $finds = 0; $last = ''; $list = $groups[$g]
+    foreach ($f in $list) {
+        $i++
+        $paths = @($f.path -split ';\s*(?=[a-z]+:_)' | ForEach-Object { ($_ -replace '^(file|containerfile):_', '').Trim() } | Where-Object { $_ } | Select-Object -Unique)
+        if ($paths.Count) { $last = $paths[0] }
+        $st = 'open'
+        if ($f.id -in 1118, 1119) { $st = 'failed' }
+        elseif ($f.id -eq 1117 -and $f.aid -in '1', '2', '3' -and -not ($f.ec -and $f.ec -notmatch $zero) -and -not ($f.add -and $f.add -notmatch $zero)) { $st = 'clean' }
+        elseif ($f.id -eq 1009) { $st = 'restored' }
+        $key = $f.det; if (-not $key -or $f.id -eq 1009) { $key = "$($f.id)|$($paths -join '|')" }
+        if (-not $det.ContainsKey($key)) { $det[$key] = @{ st = 'open'; n = 0; paths = @(); find = $false } }
+        $o = $det[$key]; $o.st = $st; $o.n = $i; $o.paths = @(@($o.paths) + $paths | Select-Object -Unique)
+        if ($f.id -in 1006, 1015, 1116) {
+            $o.find = $true
+            foreach ($p in $paths) { if ($fixed.ContainsKey($p) -and ($f.t - $fixed[$p].t).TotalSeconds -ge 60) { $back = $true } }
+        }
+        if ($st -eq 'clean') { foreach ($p in $paths) { $fixed[$p] = @{ t = $f.t; n = $i } } }
+    }
+    # derselbe Pfad unter einer anderen Fundnummer spaeter belegt bereinigt
+    foreach ($o in @($det.Values)) { if ($o.st -ne 'clean' -and $o.paths.Count -and -not @($o.paths | Where-Object { -not $fixed.ContainsKey($_) -or $fixed[$_].n -le $o.n }).Count) { $o.st = 'clean' } }
+    $finds = [math]::Max(1, @($det.Values | Where-Object { $_.find }).Count)
+    @{ Name = $(if ($g) { $g } else { 'ohne Namen' }); Clean = (-not $back -and -not @($det.Values | Where-Object { $_.st -ne 'clean' }).Count); Back = $back; Failed = [bool]@($det.Values | Where-Object { $_.st -in 'failed', 'restored' }).Count
+       Finds = $finds; Last = $list[$list.Count - 1].t; Path = $last; Events = @($list | ForEach-Object { $_.e }) }
+})
+$good = @($items | Where-Object { $_.Clean }); $n = 0; foreach ($y in $good) { $n += $y.Finds }
+@{ Items = $items; Clean = @($good | ForEach-Object { $_.Events }); Bad = @($items | Where-Object { -not $_.Clean } | ForEach-Object { $_.Events }); CleanFinds = $n
+   Names = @($good | ForEach-Object { $_.Name }); Path = $(if ($good.Count) { [string]$good[$good.Count - 1].Path } else { '' }) }
+'@
+
 $script:DUIntrusionBlock = @'
-param([int]$Days = 30, [string]$Known = '', [bool]$Show = $false, [string]$Origin = '', [string[]]$Proof = @())   # Show: Fortschritt im Fenster anzeigen; Known: eigene oeffentliche Adressen (IPv4, auch a.b.c.d/n) mit Komma; Origin, Proof: Herkunft pruefen (OriginBlock)
+param([int]$Days = 30, [string]$Known = '', [bool]$Show = $false, [string]$Origin = '', [string[]]$Proof = @(), [string]$Threat = '')   # Threat: Virenfunde nach Bereinigung trennen (ThreatBlock); Show: Fortschritt im Fenster anzeigen; Known: eigene oeffentliche Adressen (IPv4, auch a.b.c.d/n) mit Komma; Origin, Proof: Herkunft pruefen (OriginBlock)
 $rows = New-Object System.Collections.Generic.List[object]
 # Im Hintergrund mit niedriger Priorität, damit niemand am Computer etwas davon merkt
 $self = [Diagnostics.Process]::GetCurrentProcess(); $prio = $self.PriorityClass; if (-not $Show) { try { $self.PriorityClass = 'BelowNormal' } catch { } }
@@ -182,7 +225,18 @@ try {
     $mem = @(([adsi]"WinNT://$name/$gn,group").psbase.Invoke('Members') | ForEach-Object { ([string]$_.GetType().InvokeMember('ADsPath', 'GetProperty', $null, $_, $null)) -replace '^WinNT://', '' -replace '/', '\' })
     if ($mem.Count) { & $row 'E38' 'Info' 'Administratoren jetzt' "$($mem.Count) Mitglieder" ($mem -join ', ') 'Unbekannte Mitglieder zuerst sperren.' }
 } catch { & $gone 'Administratoren' $_.Exception.Message }
-foreach ($e in @(& $ev @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1116, 5001; StartTime = $start } 50 '')) { & $row 'E39' $(if ($e.Id -eq 1116) { 'Rot' } else { & $lamp $e.TimeCreated }) 'Virenschutz' $(if ($e.Id -eq 1116) { "Fund: $(& $prop $e 7)" } else { 'Echtzeitschutz ausgeschaltet' }) (& $when $e.TimeCreated) '' }
+$avLog = 'Microsoft-Windows-Windows Defender/Operational'
+foreach ($e in @(& $ev @{ LogName = $avLog; Id = 5001; StartTime = $start } 50 '')) { & $row 'E39' (& $lamp $e.TimeCreated) 'Virenschutz' 'Echtzeitschutz ausgeschaltet' (& $when $e.TimeCreated) '' }
+$hits = @(& $ev @{ LogName = $avLog; Id = 1006, 1009, 1015, 1116, 1117, 1118, 1119; StartTime = $start } 500 ''); $sorted = $null
+if ($Threat -and $hits.Count) { try { $sorted = & ([scriptblock]::Create($Threat)) $hits } catch { } }
+if ($sorted) {
+    foreach ($y in $sorted.Items) {
+        $txt = "$($y.Finds)-mal, zuletzt $(& $when $y.Last)$(if ($y.Path) { ", $($y.Path)" })"
+        # Nachweislich bereinigt ist nur ein Hinweis, nach einer Anmeldung aus dem Internet aber nicht: Dann hat vielleicht jemand das Werkzeug mitgebracht
+        if ($y.Clean -and (& $lamp $y.Last) -ne 'Rot') { & $row 'E39' 'Info' 'Virenschutz' "Fund bereinigt: $($y.Name)" $txt 'Laut Protokoll hat Defender jede Fundstelle gesäubert, in Quarantäne verschoben oder entfernt. Herkunft klären.' }
+        else { & $row 'E39' 'Rot' 'Virenschutz' "Fund: $($y.Name)" "$txt$(if ($y.Clean) { '. Bereinigt, aber nach einer Anmeldung aus dem Internet' } elseif ($y.Failed) { '. Bereinigung gescheitert oder zurückgeholt' } elseif ($y.Back) { '. Nach der Bereinigung erneut gefunden' } else { '. Bereinigung nicht belegt' })" 'Fund im Defender-Verlauf prüfen, vollständig scannen und die Herkunft klären.' }
+    }
+} else { foreach ($e in @($hits | Where-Object { $_.Id -eq 1116 } | Select-Object -First 50)) { & $row 'E39' 'Rot' 'Virenschutz' "Fund: $(& $prop $e 7)" (& $when $e.TimeCreated) '' } }
 
 & $step 'Offene Ports und Firewall'
 # 4. Was ist erreichbar? Dienste, die auf allen Adressen lauschen, und Firewallregeln, die jede Adresse zulassen

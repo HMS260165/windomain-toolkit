@@ -3167,7 +3167,7 @@ function Add-DUComplianceSnapshot {
 }
 function Get-DUCompliance {
     <#
-    .SYNOPSIS  Patchstand je Computer mit Ampel: grün = zuletzt aktuell innerhalb GreenDays, gelb bis YellowDays, rot darüber oder offene P1.
+    .SYNOPSIS  Patchstand je Computer mit Ampel: grün = zuletzt aktuell innerhalb GreenDays, gelb bis YellowDays, rot darüber oder wenn kritische Updates (P1) seit mehr als 3 Tagen offen sind.
     #>
     [CmdletBinding()]
     param([string]$ConfigPath, [hashtable]$Config)
@@ -3188,13 +3188,16 @@ function Get-DUCompliance {
         $base = if ($lastOk) { $lastOk } elseif ($seen) { [datetime]$seen[0].Date } else { $null }
         $days = if ($base) { [int][math]::Floor(((Get-Date) - $base).TotalDays) } else { $null }
         $p1 = if ($lastSeen) { [int]$lastSeen.PendingP1 } else { 0 }
-        $light = if ($null -eq $days -or $days -gt $yellow -or ($p1 -gt 0 -and ($null -eq $days -or $days -gt 7))) { 'Rot' } elseif ($days -gt $green -or $p1 -gt 0) { 'Gelb' } else { 'Grün' }
+        # Seit wann sind ohne Unterbrechung P1-Updates offen? Läufe ohne Ergebnis (nicht erreichbar, beschäftigt) unterbrechen nicht
+        $p1Since = $null
+        if ($p1 -gt 0) { for ($i = $seen.Count - 1; $i -ge 0 -and [int]$seen[$i].PendingP1 -gt 0; $i--) { $p1Since = $seen[$i].Date } }
+        $light = if ($null -eq $days -or $days -gt $yellow -or ($p1 -gt 0 -and -not (Get-DUP1RedDate $p1Since))) { 'Rot' } elseif ($days -gt $green -or $p1 -gt 0) { 'Gelb' } else { 'Grün' }
         [pscustomobject]@{
             Computer = $g.Name; Ampel = $light
             DaysSinceUpToDate = if ($null -ne $days) { $days } else { '' }
             LastUpToDate = if ($lastOk) { $lastOk.ToString('yyyy-MM-dd') } else { 'nie' }
             LastSeen = if ($lastSeen) { $lastSeen.Date } else { '' }; LastStatus = $last.Status
-            Pending = if ($lastSeen) { [int]$lastSeen.Pending } else { '' }; PendingP1 = $p1
+            Pending = if ($lastSeen) { [int]$lastSeen.Pending } else { '' }; PendingP1 = $p1; P1Since = [string]$p1Since
             RebootRequired = if ($lastSeen) { $lastSeen.RebootRequired } else { '' }; OSBuild = if ($lastSeen) { $lastSeen.OSBuild } else { '' }
         }
     }

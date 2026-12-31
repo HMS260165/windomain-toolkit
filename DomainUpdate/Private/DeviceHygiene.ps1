@@ -70,7 +70,7 @@ function Get-DUDeviceHealthSettings([hashtable]$Config) {
 
 # ------------------------------ Datensammlung (läuft auf dem Gerät) ------------------------------
 $script:DeviceHealthBlock = {
-    param([int]$Days, [int]$TempDays)
+    param([int]$Days, [int]$TempDays, [string]$Threat)
     $ErrorActionPreference = 'SilentlyContinue'
     $r = [ordered]@{ Name = $env:COMPUTERNAME; Errors = @() }
     $rv = { param($p, $n) try { (Get-ItemProperty -Path $p -Name $n -ErrorAction Stop).$n } catch { $null } }
@@ -176,7 +176,10 @@ $script:DeviceHealthBlock = {
     $r.FailedTop = @($fl | ForEach-Object { "$(& $prop $_ 5) von $(& $prop $_ 19)" } | Group-Object | Sort-Object Count -Descending | Select-Object -First 5 | ForEach-Object { "$($_.Name) ($($_.Count)x)" })
     $r.LogCleared = @(@(& $ev 'Security' @(1102) 20) + @(& $ev 'System' @(104) 20) | ForEach-Object { [pscustomobject]@{ Time = $_.TimeCreated; Log = $_.LogName; User = (& $first $_.Message 160) } })
     $r.NewServices = @(& $ev 'System' @(7045) 50 | ForEach-Object { [pscustomobject]@{ Time = $_.TimeCreated; Name = (& $prop $_ 0); Path = (& $prop $_ 1) } })
-    $r.DefenderHits = @(& $ev 'Microsoft-Windows-Windows Defender/Operational' @(1116, 1117) 50 | ForEach-Object { [pscustomobject]@{ Time = $_.TimeCreated; Id = $_.Id; Text = (& $first $_.Message 300) } })
+    # Funde, deren Bereinigung das Protokoll belegt, stehen getrennt. Ohne Prüfung zählt alles als Fund
+    $dv = @(& $ev 'Microsoft-Windows-Windows Defender/Operational' @(1006, 1009, 1015, 1116, 1117, 1118, 1119) 500); $r.DefenderClean = 0; $r.DefenderCleanText = ''
+    if ($Threat -and $dv.Count) { try { $c = & ([scriptblock]::Create($Threat)) $dv; if ($c -and $c.Clean.Count) { $dv = @($c.Bad); $r.DefenderClean = [int]$c.CleanFinds; $r.DefenderCleanText = (@($c.Names | Select-Object -First 5) -join ', ') } } catch { } }
+    $r.DefenderHits = @($dv | Sort-Object TimeCreated -Descending | Select-Object -First 50 | ForEach-Object { [pscustomobject]@{ Time = $_.TimeCreated; Id = $_.Id; Text = (& $first $_.Message 300) } })
     # Letzte Benutzeranmeldungen (Winlogon 7001 = Anmeldung)
     $lg = @{}
     foreach ($e in @(& $ev 'System' @(7001) 500)) {
@@ -208,7 +211,7 @@ function Get-DUDeviceHealthData {
     # Rohdaten aller Geräte per WinRM (parallel); nicht erreichbare Geräte mit Fehlertext
     param([Parameter(Mandatory)][string[]]$ComputerName, [hashtable]$Settings, [pscredential]$Credential)
     if (-not $Settings) { $Settings = Get-DUDeviceHealthSettings $null }
-    $out = @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock (Add-DULogonScan (Add-DUAvDetection $script:DeviceHealthBlock)) -ArgumentList @([int]$Settings.Days, [int]$Settings.TempDays) -Credential $Credential)
+    $out = @(Invoke-DUOnTargets -ComputerName $ComputerName -ScriptBlock (Add-DULogonScan (Add-DUAvDetection $script:DeviceHealthBlock)) -ArgumentList @([int]$Settings.Days, [int]$Settings.TempDays, $script:DUThreatBlock) -Credential $Credential)
     foreach ($o in $out) {
         if ($o.Ok -and $o.Data) { $d = $o.Data; $d | Add-Member -NotePropertyName Target -NotePropertyValue $o.ComputerName -Force; $d | Add-Member -NotePropertyName Error -NotePropertyValue $null -Force; $d }
         else { [pscustomobject]@{ Name = (([string]$o.ComputerName) -split '\.')[0].ToUpper(); Target = $o.ComputerName; Error = [string]$o.Error } }
@@ -349,7 +352,8 @@ function Get-DUDeviceHealthFindings {
         $ns = @($d.NewServices)
         if ($ns) { & $F 'E06' 'Protokolle' "Neu installierte Dienste ($($Settings.Days) Tage)" 'Info' (@($ns | Select-Object -First 6 | ForEach-Object { "$(& $fmt $_.Time) $($_.Name) ($($_.Path))" }) -join '; ') 'Prüfen, ob jeder neue Dienst bekannt ist (Software-Installation/Update) - unbekannte Dienste können Schadsoftware sein.' '' }
         $dh = @($d.DefenderHits)
-        if ($dh) { & $F 'E07' 'Protokolle' 'Defender-Funde' 'Rot' "$($dh.Count)x, zuletzt $(& $fmt $dh[0].Time): $($dh[0].Text)" 'Fund prüfen (wurde er entfernt?), Herkunft klären, ggf. vollständige Überprüfung starten.' '' }
+        if (-not $dh -and [int]$d.DefenderClean) { & $F 'E07' 'Protokolle' 'Defender-Funde, alle bereinigt' 'Info' "$([int]$d.DefenderClean)x: $($d.DefenderCleanText)" 'Laut Protokoll hat Defender jede Fundstelle gesäubert, in Quarantäne verschoben oder entfernt. Herkunft klären, vor allem wenn es öfter vorkommt.' '' }
+        if ($dh) { & $F 'E07' 'Protokolle' 'Defender-Funde' 'Rot' "$($dh.Count)x, zuletzt $(& $fmt $dh[0].Time): $($dh[0].Text)$(if ([int]$d.DefenderClean) { ". Dazu $([int]$d.DefenderClean) nachweislich bereinigt: $($d.DefenderCleanText)" })" 'Fund prüfen (wurde er entfernt?), Herkunft klären, ggf. vollständige Überprüfung starten.' '' }
         $rc = [int]$d.ErrRecent; $avg = [double]$d.ErrAvg
         $spike = ($rc -ge 10 -and $rc -ge 3 * [math]::Max(1, $avg))
         & $F 'E08' 'Protokolle' 'Auffälligkeiten (Fehler letzte 24 h)' $(if ($spike) { 'Gelb' } elseif (@($d.ErrNew)) { 'Info' } else { 'Grün' }) "$rc Fehler in 24 h (sonst Ø $avg/Tag)$(if ($d.ErrTop) { '. Häufigste: ' + (@($d.ErrTop) -join '; ') })$(if ($d.ErrNew) { '. Neu aufgetreten: ' + (@($d.ErrNew) -join ' | ') })" $(if ($spike) { 'Deutlich mehr Fehler als üblich: häufigste Quellen ansehen (Systemdetails -> Ereignisse).' } elseif (@($d.ErrNew)) { 'Neue Fehlerquellen ansehen.' } else { 'Keine Auffälligkeit.' }) ''

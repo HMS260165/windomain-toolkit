@@ -321,12 +321,12 @@
     # -------------------------------------------------------------------------
     LogAnalysis = @{
         Days       = 7       # Zeitraum in Tagen
-        MaxEvents  = 500     # höchstens so viele Ereignisse je Regel und Computer (Anzahl dann mit "+")
+        MaxEvents  = 500     # höchstens so viele Ereignisse je Regel, Computer und angefangener Woche (Anzahl dann mit "+")
         TopErrors  = 10      # häufigste Fehler ohne eigene Regel je Computer (0 = aus)
-        TopYellow  = 50      # ab so vielen gleichen Fehlern Gelb
+        TopYellow  = 50      # ab so vielen gleichen Fehlern in 7 Tagen Gelb
         MinLogDays = 7       # Protokolle, die weniger Tage zurückreichen, gelten als zu klein
         Disabled   = @()     # Regeln abschalten, z. B. @('L27', 'L14')
-        Thresholds = @{}     # eigene Schwellen Gelb/Rot, z. B. @{ L15 = @(50, 500) }
+        Thresholds = @{}     # eigene Schwellen Gelb/Rot je 7 Tage, z. B. @{ L15 = @(50, 500) }
         Intrusion  = $true   # ab v5.9: Angriffsprüfung (Zugriffe aus dem Internet) bei Loganalyse und Sicherheitsampel mitlaufen lassen
         DhcpDns    = $true   # ab v5.9: Anmeldedaten der DHCP-Server für das DNS mitprüfen
         KnownAddresses = @() # eigene öffentliche IPv4-Adressen, die kein Angriff sind, z. B. @('203.0.113.10', '198.51.100.0/24')
